@@ -4898,9 +4898,38 @@ class WebAdminProxyIntegrationTest {
         }
     }
 
+    /** Support profiles: {@code users.cleanup-mailbox} is refused, whatever folder or age the purge targets. */
+    interface MailboxPurgeDeniedContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/messages?user=bob@example.com",
+            "/messages?user=bob@example.com&mailbox=INBOX&olderThan=1s",
+            "/messages?user=bob@example.com&byExpiresHeader",
+            "/messages?mailbox=Trash",
+            "/messages"})
+        default void shouldReturn403WhenPurgingMessages(String purge) {
+            proxy().when().delete(purge).then().statusCode(403);
+        }
+    }
+
+    /** Support profiles: {@code users.delegated-users.remove} is refused, including clearing every delegation at once. */
+    interface DelegationRemovalDeniedContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @Test
+        default void shouldReturn403WhenRemovingDelegations() {
+            proxy().when().delete("/users/bob@example.com/authorizedUsers").then().statusCode(403);
+            proxy().when().delete("/users/bob@example.com/authorizedUsers/alice@example.com").then().statusCode(403);
+        }
+    }
+
     @Nested
     class LinagoraMailFunctionalSupportProfile extends ShippedProfile implements TenantTemplateProvisioningDeniedContract,
-        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract {
+        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract,
+        DelegationRemovalDeniedContract {
 
         @Override
         String profile() {
@@ -5048,7 +5077,8 @@ class WebAdminProxyIntegrationTest {
     }
 
     @Nested
-    class LinagoraMailSupportProfile extends ShippedProfile implements BaselineDestructiveWritesContract {
+    class LinagoraMailSupportProfile extends ShippedProfile implements BaselineDestructiveWritesContract, MailboxPurgeDeniedContract,
+        DelegationRemovalDeniedContract {
 
         @Override
         String profile() {
@@ -5224,7 +5254,8 @@ class WebAdminProxyIntegrationTest {
     }
 
     @Nested
-    class LinagoraMailSupportProfileLdapRest extends GlobalLdapRestManagedProfile implements BaselineDestructiveWritesContract {
+    class LinagoraMailSupportProfileLdapRest extends GlobalLdapRestManagedProfile implements BaselineDestructiveWritesContract,
+        MailboxPurgeDeniedContract, DelegationRemovalDeniedContract {
 
         @Override
         String profile() {
@@ -5293,7 +5324,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailFunctionalSupportLdapRest extends FunctionalLdapRestManagedProfile implements TenantTemplateProvisioningDeniedContract,
-        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract {
+        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract, DelegationRemovalDeniedContract {
 
         @Override
         String profile() {

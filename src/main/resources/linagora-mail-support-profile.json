@@ -1,4 +1,5 @@
 [
+        {"denied": true, "verb":["DELETE"], "endpoint": "/messages"},
         {"denied": true, "verb":["POST"], "endpoint": "/domains/{domain}?action=deleteData"},
         {"denied": true, "verb":["POST", "PUT", "PATCH", "DELETE"], "endpoint": "/domains/{domain}/contacts"},
         {"denied": true, "verb":["POST", "PUT", "PATCH", "DELETE"], "endpoint": "/domains/{domain}/contacts/*"},
