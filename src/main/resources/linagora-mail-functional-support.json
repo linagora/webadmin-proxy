@@ -2,6 +2,20 @@
   {
     "denied": true,
     "verb": [
+      "DELETE"
+    ],
+    "endpoint": "/messages"
+  },
+  {
+    "denied": true,
+    "verb": [
+      "DELETE"
+    ],
+    "endpoint": "/users/{user}/authorizedUsers"
+  },
+  {
+    "denied": true,
+    "verb": [
       "POST"
     ],
     "endpoint": "/users/%@{domain}/rename/{newUser}"
