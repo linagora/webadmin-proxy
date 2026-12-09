@@ -68,6 +68,7 @@ public class WebAdminProxy implements Startable {
     private static final String AUTHORIZATION_HEADER = "Authorization";
     private static final String METHOD_OVERRIDE_HEADER = "X-HTTP-Method-Override";
     private static final Set<String> RESERVED_HEADERS = Set.of(HOST_HEADER, AUTHORIZATION_HEADER, METHOD_OVERRIDE_HEADER);
+    private static final String ACCEPT_HEADER = "Accept";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String CONTENT_LENGTH_HEADER = "Content-Length";
     private static final List<String> FORM_CONTENT_TYPES = List.of("application/x-www-form-urlencoded", "multipart/form-data");
@@ -167,9 +168,9 @@ public class WebAdminProxy implements Startable {
         return tokenCache.resolve(pathPrefix.get(), token)
             .flatMap(auth -> auth.checkUserAuthorized()
                 .then(checkUrlAccess(auth, request.method().name(), target))
-                .then(readBody(request))
-                .flatMap(payload -> checkNotAForm(request, payload)
-                    .then(dispatchToBackend(request, response, target, payload, auth)))
+                .flatMap(forcedAccept -> readBody(request)
+                    .flatMap(payload -> checkNotAForm(request, payload)
+                        .then(dispatchToBackend(request, response, target, payload, auth, forcedAccept))))
                 .contextWrite(ReactorUtils.context("request",
                     MDCBuilder.create()
                         .addToContext(MDCBuilder.USER, auth.user())
@@ -301,10 +302,13 @@ public class WebAdminProxy implements Startable {
         return isForm ? Mono.error(new FormBodyException()) : Mono.empty();
     }
 
-    private Mono<Void> checkUrlAccess(AuthenticatedRequest auth, String method, String uri) {
+    /**
+     * Emits the {@code Accept} header the allowing rule imposes on the backend request, if any.
+     */
+    private Mono<Optional<String>> checkUrlAccess(AuthenticatedRequest auth, String method, String uri) {
         List<AllowedUrl> allowedUrls = auth.clientConfiguration().allowedUrls();
         if (allowedUrls.isEmpty()) {
-            return Mono.empty();
+            return Mono.just(Optional.empty());
         }
         AllowedUrl.Target target = AllowedUrl.Target.of(method, uri);
         for (AllowedUrl rule : allowedUrls) {
@@ -314,7 +318,8 @@ public class WebAdminProxy implements Startable {
                     return Mono.error(new AccessForbiddenException(
                         "URL explicitly denied for client '" + auth.clientId() + "': " + method + " " + uri));
                 }
-                return validatePatternRestrictions(auth, capturedVars.get());
+                return validatePatternRestrictions(auth, capturedVars.get())
+                    .then(Mono.just(rule.forcedAccept()));
             }
         }
         return Mono.error(new AccessForbiddenException(
@@ -348,7 +353,7 @@ public class WebAdminProxy implements Startable {
     }
 
     private Mono<Void> dispatchToBackend(HttpServerRequest request, HttpServerResponse response, String target,
-                                          byte[] payload, AuthenticatedRequest auth) {
+                                          byte[] payload, AuthenticatedRequest auth, Optional<String> forcedAccept) {
         requestsMetric.increment();
         HttpClient backendClient = backendClients.get(auth.clientConfiguration().webadminBackend());
         String webadminToken = auth.clientConfiguration().webadminToken();
@@ -361,6 +366,7 @@ public class WebAdminProxy implements Startable {
                         outgoing.add(entry.getKey(), entry.getValue());
                     }
                 });
+                forcedAccept.ifPresent(accept -> outgoing.set(ACCEPT_HEADER, accept));
                 outgoing.set(AUTHORIZATION_HEADER, "Bearer " + webadminToken);
             })
             .request(request.method())

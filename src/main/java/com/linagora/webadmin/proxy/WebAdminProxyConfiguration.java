@@ -367,7 +367,7 @@ public record WebAdminProxyConfiguration(int port,
         return allowedUrls;
     }
 
-    private static final List<String> ENDPOINT_RULE_KEYS = List.of("endpoint", "verb", "verbs", "denied");
+    private static final List<String> ENDPOINT_RULE_KEYS = List.of("endpoint", "verb", "verbs", "denied", "accept");
     private static final List<String> INCLUDE_RULE_KEYS = List.of("include");
 
     private static void resolveUrlNode(JsonNode urlNode, List<AllowedUrl> result) {
@@ -395,7 +395,23 @@ public record WebAdminProxyConfiguration(int port,
         boolean denied = Optional.ofNullable(urlNode.get("denied"))
             .map(JsonNode::asBoolean)
             .orElse(false);
-        return new AllowedUrl(verbs, endpointNode.asText(), denied);
+        return new AllowedUrl(verbs, endpointNode.asText(), denied, forcedAccept(urlNode));
+    }
+
+    /**
+     * A blank or non-textual {@code accept} would forward a meaningless header, letting the backend pick any
+     * representation: it is refused rather than read as "no constraint".
+     */
+    private static Optional<String> forcedAccept(JsonNode urlNode) {
+        JsonNode acceptNode = urlNode.get("accept");
+        if (acceptNode == null) {
+            return Optional.empty();
+        }
+        if (!acceptNode.isTextual() || acceptNode.asText().isBlank()) {
+            throw new IllegalArgumentException("Invalid allowed.urls rule " + urlNode
+                + ": 'accept' must be a non-blank media type, e.g. \"application/json\"");
+        }
+        return Optional.of(acceptNode.asText().trim());
     }
 
     /**

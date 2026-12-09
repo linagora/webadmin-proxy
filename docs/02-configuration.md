@@ -143,6 +143,7 @@ Each rule is either a regular endpoint rule or an include directive:
 | `endpoint` | yes | Endpoint pattern (see pattern syntax below) |
 | `verb` | no | List of HTTP verbs this rule applies to (e.g. `["GET", "PUT"]`). If omitted, the rule matches all verbs. A rule listing `GET` also matches `HEAD` (HEAD is GET without content, and the backend serves it with its GET route): denying `GET` also denies `HEAD` |
 | `denied` | no | `true` to explicitly deny matching requests with 403. Defaults to `false` |
+| `accept` | no | Media type sent to the backend as `Accept` for a request this rule allows, in place of the caller's. Grants a route serving several representations in that one only: James serves `GET /mailRepositories/{encodedPath}/mails/{mailKey}` as JSON or, with `Accept: message/rfc822`, as the raw message; `"accept": "application/json"` grants the former only. Must be a non-blank string; a startup error on a `denied` rule |
 
 The field is `verb`, singular. `verbs` is accepted as a deprecated alias and behaves identically; a
 warning is logged. Setting both in the same rule is a startup error.
