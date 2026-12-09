@@ -38,6 +38,13 @@
     "endpoint": "/mailRepositories/{encodedPath}/mails?action=reprocess"
   },
   {
+    "verb": [
+      "GET"
+    ],
+    "endpoint": "/mailRepositories/{encodedPath}/mails/{mailKey}?additionalFields=messageSize",
+    "accept": "application/json"
+  },
+  {
     "denied": true,
     "verb": [
       "GET"
