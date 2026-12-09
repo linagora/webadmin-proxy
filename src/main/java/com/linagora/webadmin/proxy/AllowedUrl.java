@@ -90,6 +90,7 @@ public class AllowedUrl {
     private final Set<String> coveredVerbs;
     private final String endpointPattern;
     private final boolean denied;
+    private final Optional<String> forcedAccept;
     private final Pattern compiledPathPattern;
     private final List<String> pathVariableNames;
     private final Map<String, String> pathGroupNames;
@@ -100,10 +101,24 @@ public class AllowedUrl {
     }
 
     public AllowedUrl(List<String> verbs, String endpointPattern, boolean denied) {
+        this(verbs, endpointPattern, denied, Optional.empty());
+    }
+
+    /**
+     * @param forcedAccept the {@code Accept} header the backend receives for a request this rule allows, in place
+     *                     of the caller's: a backend route serving several representations (James serves a mail
+     *                     both as JSON and as raw RFC 822) is then only granted in that one. Meaningless on a deny.
+     */
+    public AllowedUrl(List<String> verbs, String endpointPattern, boolean denied, Optional<String> forcedAccept) {
+        if (denied && forcedAccept.isPresent()) {
+            throw new IllegalArgumentException("Invalid rule on '" + endpointPattern
+                + "': 'accept' narrows what an allow rule grants, a deny rule cannot carry it");
+        }
         this.verbs = List.copyOf(verbs);
         this.coveredVerbs = coveredVerbs(this.verbs);
         this.endpointPattern = endpointPattern;
         this.denied = denied;
+        this.forcedAccept = forcedAccept;
 
         int queryIdx = endpointPattern.indexOf('?');
         String pathPart = queryIdx >= 0 ? endpointPattern.substring(0, queryIdx) : endpointPattern;
@@ -127,6 +142,10 @@ public class AllowedUrl {
 
     public boolean isDenied() {
         return denied;
+    }
+
+    public Optional<String> forcedAccept() {
+        return forcedAccept;
     }
 
     /**

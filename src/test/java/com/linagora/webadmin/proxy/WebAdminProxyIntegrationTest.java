@@ -4271,6 +4271,7 @@ class WebAdminProxyIntegrationTest {
 
         private ClientAndServer oidcMockServer;
         private ClientAndServer backendMockServer;
+        private MockServerClient backendMock;
         private WebAdminProxyGuiceServer proxyServer;
 
         abstract String profile();
@@ -4285,7 +4286,7 @@ class WebAdminProxyIntegrationTest {
             oidcMockServer = ClientAndServer.startClientAndServer(0);
             backendMockServer = ClientAndServer.startClientAndServer(0);
             MockServerClient oidcMock = new MockServerClient("localhost", oidcMockServer.getLocalPort());
-            MockServerClient backendMock = new MockServerClient("localhost", backendMockServer.getLocalPort());
+            backendMock = new MockServerClient("localhost", backendMockServer.getLocalPort());
 
             oidcMock.when(request().withMethod("POST").withPath("/introspect"))
                 .respond(response().withStatusCode(200)
@@ -4346,6 +4347,10 @@ class WebAdminProxyIntegrationTest {
             return WebAdminProxyConfiguration.from(configFile.toFile());
         }
 
+        MockServerClient backendMock() {
+            return backendMock;
+        }
+
         public io.restassured.specification.RequestSpecification proxy() {
             return given().port(proxyServer.getPort())
                 .header("Authorization", "Bearer " + VALID_TOKEN);
@@ -4385,6 +4390,31 @@ class WebAdminProxyIntegrationTest {
             proxy().when().patch("/mailRepositories/var%2Fmail%2Ferror/mails?action=reprocess").then().statusCode(200);
             proxy().when().patch("/mailRepositories/var%2Fmail%2Ferror/mails/key1?action=reprocess").then().statusCode(200);
             proxy().when().delete("/mailRepositories/var%2Fmail%2Ferror/mails/key1").then().statusCode(200);
+        }
+
+        @Test
+        void shouldServeMailDetailAsJsonOnly() {
+            proxy().header("Accept", "message/rfc822")
+                .when().get("/mailRepositories/spam/mails/rawDownloadKey")
+                .then().statusCode(200);
+
+            backendMock().verify(request().withMethod("GET")
+                .withPath("/mailRepositories/spam/mails/rawDownloadKey")
+                .withHeader("Accept", "application/json"), VerificationTimes.exactly(1));
+            backendMock().verify(request().withMethod("GET")
+                .withPath("/mailRepositories/spam/mails/rawDownloadKey")
+                .withHeader("Accept", "message/rfc822"), VerificationTimes.never());
+        }
+
+        @Test
+        void shouldReturn403WhenReadingMailBodiesThroughAdditionalFields() {
+            proxy().when().get("/mailRepositories/var%2Fmail%2Ferror/mails/key1?additionalFields=textBody,htmlBody")
+                .then().statusCode(403);
+        }
+
+        @Test
+        void shouldAllowMailDetail() {
+            proxy().when().get("/mailRepositories/var%2Fmail%2Ferror/mails/key1").then().statusCode(200);
         }
 
         @Test

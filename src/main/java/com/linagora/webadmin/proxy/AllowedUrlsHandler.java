@@ -72,6 +72,7 @@ public class AllowedUrlsHandler {
                     url.verbs().forEach(verbsNode::add);
                 }
                 node.put("endpoint", url.endpointPattern());
+                url.forcedAccept().ifPresent(accept -> node.put("accept", accept));
                 array.add(node);
             }
             byte[] json = MAPPER.writeValueAsBytes(array);

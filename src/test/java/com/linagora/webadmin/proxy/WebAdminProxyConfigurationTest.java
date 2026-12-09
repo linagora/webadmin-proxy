@@ -504,6 +504,49 @@ class WebAdminProxyConfigurationTest {
         }
 
         @Test
+        void acceptShouldBeReadAsTheForcedAcceptHeader() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(withRule("""
+                { "verb": ["GET"], "endpoint": "/mailRepositories/{path}/mails/{key}", "accept": "application/json" }""")));
+            AllowedUrl rule = config.clientsForId("my-client").get(0).allowedUrls().get(0);
+            assertThat(rule.forcedAccept()).contains("application/json");
+        }
+
+        @Test
+        void ruleWithoutAcceptShouldNotForceAnyAcceptHeader() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(withRule("""
+                { "verb": ["GET"], "endpoint": "/mailRepositories/{path}/mails/{key}" }""")));
+            AllowedUrl rule = config.clientsForId("my-client").get(0).allowedUrls().get(0);
+            assertThat(rule.forcedAccept()).isEmpty();
+        }
+
+        @Test
+        void blankAcceptShouldBeRejected() throws Exception {
+            File config = writeConfig(withRule("""
+                { "verb": ["GET"], "endpoint": "/mailRepositories/{path}/mails/{key}", "accept": " " }"""));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'accept' must be a non-blank media type");
+        }
+
+        @Test
+        void nonTextualAcceptShouldBeRejected() throws Exception {
+            File config = writeConfig(withRule("""
+                { "verb": ["GET"], "endpoint": "/mailRepositories/{path}/mails/{key}", "accept": ["application/json"] }"""));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'accept' must be a non-blank media type");
+        }
+
+        @Test
+        void acceptOnDeniedRuleShouldBeRejected() throws Exception {
+            File config = writeConfig(withRule("""
+                { "denied": true, "endpoint": "/mailRepositories/{path}/mails/{key}", "accept": "message/rfc822" }"""));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("a deny rule cannot carry it");
+        }
+
+        @Test
         void verbAndVerbsAliasTogetherShouldBeRejected() throws Exception {
             File config = writeConfig(withRule("""
                 { "verb": ["GET"], "verbs": ["DELETE"], "endpoint": "/domains/{domain}/aliases" }"""));
