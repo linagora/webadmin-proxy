@@ -4413,6 +4413,27 @@ class WebAdminProxyIntegrationTest {
         }
 
         @Test
+        void shouldServeMailSizeAsJson() {
+            // twake-mail-admin's Extended view lists each mail with its size
+            proxy().header("Accept", "message/rfc822")
+                .when().get("/mailRepositories/spam/mails/sizeKey?additionalFields=messageSize")
+                .then().statusCode(200);
+
+            backendMock().verify(request().withMethod("GET")
+                .withPath("/mailRepositories/spam/mails/sizeKey")
+                .withQueryStringParameter("additionalFields", "messageSize")
+                .withHeader("Accept", "application/json"), VerificationTimes.exactly(1));
+        }
+
+        @Test
+        void shouldReturn403WhenAddingMailContentToTheSize() {
+            proxy().when().get("/mailRepositories/spam/mails/key1?additionalFields=messageSize,headers")
+                .then().statusCode(403);
+            proxy().when().get("/mailRepositories/spam/mails/key1?additionalFields=messageSize&additionalFields=textBody")
+                .then().statusCode(403);
+        }
+
+        @Test
         void shouldAllowMailDetail() {
             proxy().when().get("/mailRepositories/var%2Fmail%2Ferror/mails/key1").then().statusCode(200);
         }
