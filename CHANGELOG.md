@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Rules in `allowed.urls` gain an optional `accept` field: the backend then receives that `Accept` header in place of the caller's, so a route can be pinned to a single representation (#80, #81)
+
 ### Fixed
 
 - A back-channel logout also drops a token whose validation was in flight, and a token reloaded after its cache entry expired: such a token was left cached, unknown to its session, until `oidc.token.cache.expiration`. A token of a logged-out session is now refused with 401 for `oidc.token.cache.expiration` after the logout, even if the OIDC provider still reports it as active (#75)
@@ -18,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The `linagora-mail-functional-support.json` profile (and its `-ldap-rest` variant) now refuses every user and domain quota write (`PUT`/`DELETE` on `…/count` and `…/size`), not only the user size limit and the domain route, and refuses the domain-wide template provisioning (`POST /domains/{domain}/templates`), which copied any folder of any user of the domain into every mailbox of the domain and, with `prune=true`, deleted messages from all of them
 - The `linagora-mail-functional-support.json` profile (and its `-ldap-rest` variant) now also refuses every team-mailbox quota write (`PUT …/quota/limit`, which sets both limits at once, and `PUT`/`DELETE` on `…/quota/limit/count` and `…/quota/limit/size`), not only the size limit: a tenant support agent could lift the limits of every team mailbox of their tenant (#73, #74)
 - The support profiles now refuse the whole-folder mailbox purge (`DELETE /messages?user=…`, which James runs as an ExpireMailboxTask on any mailbox), which they inherited from the mail baseline although their questionnaires answer that users cannot clean up a mailbox. The `linagora-mail-functional-support.json` profile also refuses clearing all of a user's delegations (`DELETE /users/{user}/authorizedUsers`), which the baseline's `/users/%@{domain}/*` grant let through
+- The domain-support profile no longer lets its users read the content of mails in repositories, which it withholds: on `GET /mailRepositories/{encodedPath}/mails/{mailKey}`, the raw RFC 822 representation requested through the `Accept` header and the headers and bodies requested through `?additionalFields` are now refused. The exact `?additionalFields=messageSize`, which the admin console asks for to list repository mails with their size, remains allowed as JSON only (#80, #81, #82)
 
 ### Kept from before
 
