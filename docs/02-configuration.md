@@ -432,7 +432,11 @@ Everything a support agent may *change* comes from the trailing
 
 **Withholds**: the mail admin profile's deny list, plus destructive operations a support agent must
 never perform even inside a tenant — deleting a user's mailboxes, deleting team mailboxes or their
-folders, changing domain rate limits, renaming users, and any write to domain quotas. Through the
+folders, changing domain rate limits, renaming users, and any write to domain quotas. It also denies
+`POST`/`PATCH` below a user's mailbox (`/users/{user}/mailboxes/*`): the per-user triage
+(`POST /users/{user}/mailboxes/{mailbox}/messages?action=triage`) runs a caller-supplied rule as that
+user and moves the matching messages into any folder the user may write, one the agent shared with
+them included. Creating a mailbox and reindexing a user's mailboxes stay granted. Through the
 included baseline it also withholds removing a domain and creating, overwriting or deleting an account.
 
 **Use as-is**: yes. Pair it with a `domain` restriction only if support agents are themselves

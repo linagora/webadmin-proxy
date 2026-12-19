@@ -23,25 +23,22 @@
   {
     "denied": true,
     "verb": [
+      "POST",
       "PUT",
+      "PATCH",
       "DELETE"
     ],
-    "endpoint": "/users/%@{domain}/mailboxes/{mailboxName}"
+    "endpoint": "/users/{user}/mailboxes"
   },
   {
     "denied": true,
     "verb": [
+      "POST",
+      "PUT",
+      "PATCH",
       "DELETE"
     ],
-    "endpoint": "/users/%@{domain}/mailboxes/{mailboxName}/messages"
-  },
-  {
-    "denied": true,
-    "verb": [
-      "DELETE",
-      "POST"
-    ],
-    "endpoint": "/users/%@{domain}/mailboxes"
+    "endpoint": "/users/{user}/mailboxes/*"
   },
   {
     "denied": true,
