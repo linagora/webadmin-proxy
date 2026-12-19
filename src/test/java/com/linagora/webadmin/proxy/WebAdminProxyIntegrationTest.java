@@ -4977,10 +4977,55 @@ class WebAdminProxyIntegrationTest {
         }
     }
 
+    /**
+     * Support profiles: the per-user triage runs a caller-supplied rule in a system session of the target user
+     * and moves the matching messages into any mailbox that user may write, a folder the agent shared included.
+     */
+    interface MailboxTriageDeniedContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/users/alice@example.com/mailboxes/INBOX/messages?action=triage",
+            "/users/alice@example.com/mailboxes/INBOX/messages",
+            "/users/alice@example.com/mailboxes/Archive.2024/messages?action=triage",
+            "/users/alice@example.com/mailboxes/INBOX/messages?action=triage&action=other"})
+        default void shouldReturn403WhenTriagingAUserMailbox(String triage) {
+            proxy().body("{\"conditions\":[],\"action\":{\"appendIn\":{\"mailboxIds\":[\"1\"]}}}")
+                .when().post(triage).then().statusCode(403);
+        }
+
+        @Test
+        default void shouldReturn403WhenPatchingAUserMailbox() {
+            proxy().when().patch("/users/alice@example.com/mailboxes/INBOX/messages").then().statusCode(403);
+        }
+    }
+
+    /** Tenant support profiles: every {@code users.mailboxes.*} write is answered {@code false}. */
+    interface TenantMailboxWritesDeniedContract extends MailboxTriageDeniedContract {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/users/bob@example.com/mailboxes", "/users/bob@example.com/mailboxes/Archive",
+            "/users/bob@example.com/mailboxes/INBOX/messages"})
+        default void shouldReturn403OnEveryMailboxWrite(String path) {
+            proxy().when().post(path).then().statusCode(403);
+            proxy().when().put(path).then().statusCode(403);
+            proxy().when().patch(path).then().statusCode(403);
+            proxy().when().delete(path).then().statusCode(403);
+        }
+
+        @Test
+        default void shouldAllowReadingMailboxes() {
+            proxy().when().get("/users/bob@example.com/mailboxes").then().statusCode(200);
+            proxy().when().get("/users/bob@example.com/mailboxes/INBOX/messageCount").then().statusCode(200);
+            proxy().when().get("/users/bob@example.com/mailboxes/INBOX/unseenMessageCount").then().statusCode(200);
+        }
+    }
+
     @Nested
     class LinagoraMailFunctionalSupportProfile extends ShippedProfile implements TenantTemplateProvisioningDeniedContract,
         BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract,
-        DelegationRemovalDeniedContract {
+        DelegationRemovalDeniedContract, TenantMailboxWritesDeniedContract {
 
         @Override
         String profile() {
@@ -5129,7 +5174,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailSupportProfile extends ShippedProfile implements BaselineDestructiveWritesContract, MailboxPurgeDeniedContract,
-        DelegationRemovalDeniedContract {
+        DelegationRemovalDeniedContract, MailboxTriageDeniedContract {
 
         @Override
         String profile() {
@@ -5149,6 +5194,12 @@ class WebAdminProxyIntegrationTest {
         @Test
         void shouldReturn403WhenRenamingUser() {
             proxy().when().post("/users/bob@example.com/rename/robert@example.com?action=rename").then().statusCode(403);
+        }
+
+        @Test
+        void shouldKeepMailboxCreationAndReindexing() {
+            proxy().when().put("/users/bob@example.com/mailboxes/Archive").then().statusCode(200);
+            proxy().when().post("/users/bob@example.com/mailboxes?task=reIndex").then().statusCode(200);
         }
     }
 
@@ -5306,7 +5357,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailSupportProfileLdapRest extends GlobalLdapRestManagedProfile implements BaselineDestructiveWritesContract,
-        MailboxPurgeDeniedContract, DelegationRemovalDeniedContract {
+        MailboxPurgeDeniedContract, DelegationRemovalDeniedContract, MailboxTriageDeniedContract {
 
         @Override
         String profile() {
@@ -5375,7 +5426,8 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailFunctionalSupportLdapRest extends FunctionalLdapRestManagedProfile implements TenantTemplateProvisioningDeniedContract,
-        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract, DelegationRemovalDeniedContract {
+        BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract, DelegationRemovalDeniedContract,
+        TenantMailboxWritesDeniedContract {
 
         @Override
         String profile() {
