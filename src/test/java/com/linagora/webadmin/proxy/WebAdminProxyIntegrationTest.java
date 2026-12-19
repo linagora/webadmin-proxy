@@ -5022,10 +5022,41 @@ class WebAdminProxyIntegrationTest {
         }
     }
 
+    /**
+     * Tenant support profiles: {@code domains.signature-templates.save/apply/delete} and
+     * {@code domains.contacts.create/edit/delete} are refused, reading them stays allowed.
+     */
+    interface DomainSharedDataWritesDeniedContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @Test
+        default void shouldReturn403OnSignatureTemplateWrites() {
+            proxy().when().put("/domains/example.com/signature-templates").then().statusCode(403);
+            proxy().when().post("/domains/example.com/signature-templates?action=apply&overwriteExistingSignatures=true")
+                .then().statusCode(403);
+            proxy().when().delete("/domains/example.com/signature-templates").then().statusCode(403);
+        }
+
+        @Test
+        default void shouldReturn403OnDomainContactWrites() {
+            proxy().when().post("/domains/example.com/contacts").then().statusCode(403);
+            proxy().when().put("/domains/example.com/contacts/bob").then().statusCode(403);
+            proxy().when().delete("/domains/example.com/contacts/bob").then().statusCode(403);
+        }
+
+        @Test
+        default void shouldAllowReadingDomainSharedData() {
+            proxy().when().get("/domains/example.com/signature-templates").then().statusCode(200);
+            proxy().when().get("/domains/example.com/contacts").then().statusCode(200);
+            proxy().when().get("/domains/example.com/contacts/bob").then().statusCode(200);
+        }
+    }
+
     @Nested
     class LinagoraMailFunctionalSupportProfile extends ShippedProfile implements TenantTemplateProvisioningDeniedContract,
         BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract,
-        DelegationRemovalDeniedContract, TenantMailboxWritesDeniedContract {
+        DelegationRemovalDeniedContract, TenantMailboxWritesDeniedContract, DomainSharedDataWritesDeniedContract {
 
         @Override
         String profile() {
@@ -5427,7 +5458,7 @@ class WebAdminProxyIntegrationTest {
     @Nested
     class LinagoraMailFunctionalSupportLdapRest extends FunctionalLdapRestManagedProfile implements TenantTemplateProvisioningDeniedContract,
         BaselineDestructiveWritesContract, TenantQuotaWritesDeniedContract, MailboxPurgeDeniedContract, DelegationRemovalDeniedContract,
-        TenantMailboxWritesDeniedContract {
+        TenantMailboxWritesDeniedContract, DomainSharedDataWritesDeniedContract {
 
         @Override
         String profile() {
