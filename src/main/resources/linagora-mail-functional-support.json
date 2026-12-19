@@ -351,6 +351,36 @@
     "endpoint": "/mailingLists/%@{domain}"
   },
   {
+    "denied": true,
+    "verb": [
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "endpoint": "/domains/{domain}/signature-templates"
+  },
+  {
+    "denied": true,
+    "verb": [
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "endpoint": "/domains/{domain}/contacts"
+  },
+  {
+    "denied": true,
+    "verb": [
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "endpoint": "/domains/{domain}/contacts/*"
+  },
+  {
     "include": "classpath://functional-admin-mail-baseline.json"
   }
 ]
