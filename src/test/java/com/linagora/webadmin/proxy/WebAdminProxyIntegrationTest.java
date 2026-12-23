@@ -4468,7 +4468,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailFunctionalAdminProfile extends ShippedProfile implements TenantTemplateProvisioningGrantedContract,
-        BaselineDestructiveWritesContract {
+        BaselineDestructiveWritesContract, MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {
@@ -5001,7 +5001,7 @@ class WebAdminProxyIntegrationTest {
         }
     }
 
-    /** Support profiles: a forced restore deletes every mailbox of the user before it reads the archive. */
+    /** Support and admin profiles: a forced restore deletes every mailbox of the user before it reads the archive. */
     interface MailboxesRestoreDeniedContract {
 
         io.restassured.specification.RequestSpecification proxy();
@@ -5191,7 +5191,7 @@ class WebAdminProxyIntegrationTest {
     }
 
     @Nested
-    class LinagoraMailAdminProfile extends ShippedProfile {
+    class LinagoraMailAdminProfile extends ShippedProfile implements MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {
@@ -5381,7 +5381,7 @@ class WebAdminProxyIntegrationTest {
     }
 
     @Nested
-    class LinagoraMailAdminProfileLdapRest extends GlobalLdapRestManagedProfile {
+    class LinagoraMailAdminProfileLdapRest extends GlobalLdapRestManagedProfile implements MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {
@@ -5456,7 +5456,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailFunctionalAdminLdapRest extends FunctionalLdapRestManagedProfile implements TenantTemplateProvisioningGrantedContract,
-        BaselineDestructiveWritesContract {
+        BaselineDestructiveWritesContract, MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {

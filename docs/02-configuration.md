@@ -397,8 +397,9 @@ Twake Mail platform operator. Enumerates the endpoints it allows rather than usi
 mailbox and message creation; Trash/Spam cleanup (`DELETE /messages?mailbox=Trash`, `…=Spam`).
 
 **Withholds** — the leading deny rules, which win because rules are evaluated in order: destructive
-data wipes (`POST /users/{user}?action=deleteData`, `POST /domains/{domain}?action=deleteData`), user
-rename, and any write to domain contacts, domain aliases, or user delegation (`authorizedUsers`) —
+data wipes (`POST /users/{user}?action=deleteData`, `POST /domains/{domain}?action=deleteData`), the
+mailboxes restore (`POST /users/{user}/mailboxes?task=restore`, which with `force=true` deletes all of
+the user's mailboxes before reading the archive), user rename, and any write to domain contacts, domain aliases, or user delegation (`authorizedUsers`) —
 those three are read-only, `GET` is granted separately. Note that `DELETE` is absent from every
 `/users/*` and `/domains/{domain}/*` allow rule, so deletions fall through to no match and are
 refused.
