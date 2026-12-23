@@ -436,8 +436,11 @@ folders, changing domain rate limits, renaming users, and any write to domain qu
 `POST`/`PATCH` below a user's mailbox (`/users/{user}/mailboxes/*`): the per-user triage
 (`POST /users/{user}/mailboxes/{mailbox}/messages?action=triage`) runs a caller-supplied rule as that
 user and moves the matching messages into any folder the user may write, one the agent shared with
-them included. Creating a mailbox and reindexing a user's mailboxes stay granted. Through the
-included baseline it also withholds removing a domain and creating, overwriting or deleting an account.
+them included. `POST /users/{user}/mailboxes?task=restore` is denied too: with `force=true`, it
+deletes all of the user's mailboxes before reading the archive. Creating a mailbox and the other tasks
+of that route (`reIndex`, `subscribeAll`, `recomputeFastViewProjectionItems`...) stay granted. Through
+the included baseline it also withholds removing a domain and creating, overwriting or deleting an
+account.
 
 **Use as-is**: yes. Pair it with a `domain` restriction only if support agents are themselves
 tenant-bound; a Linagora support agent normally is not, and the included baseline then grants the
