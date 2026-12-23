@@ -11,6 +11,13 @@
     "verb": [
       "POST"
     ],
+    "endpoint": "/users/{user}/mailboxes?task=restore"
+  },
+  {
+    "denied": true,
+    "verb": [
+      "POST"
+    ],
     "endpoint": "/users/%@{domain}/mails"
   },
   {
