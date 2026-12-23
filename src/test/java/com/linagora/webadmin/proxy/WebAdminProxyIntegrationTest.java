@@ -5001,8 +5001,24 @@ class WebAdminProxyIntegrationTest {
         }
     }
 
+    /** Support profiles: a forced restore deletes every mailbox of the user before it reads the archive. */
+    interface MailboxesRestoreDeniedContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/users/alice@example.com/mailboxes?task=restore&force=true",
+            "/users/alice@example.com/mailboxes?task=restore",
+            "/users/alice@example.com/mailboxes?task=reIndex&task=restore&force=true",
+            "/users/alice@example.com/mailboxes?task=restore&task=reIndex&force=true"})
+        default void shouldReturn403WhenRestoringTheMailboxesOfAUser(String restore) {
+            proxy().contentType("application/zip").body("not a zip".getBytes(StandardCharsets.UTF_8))
+                .when().post(restore).then().statusCode(403);
+        }
+    }
+
     /** Tenant support profiles: every {@code users.mailboxes.*} write is answered {@code false}. */
-    interface TenantMailboxWritesDeniedContract extends MailboxTriageDeniedContract {
+    interface TenantMailboxWritesDeniedContract extends MailboxTriageDeniedContract, MailboxesRestoreDeniedContract {
 
         @ParameterizedTest
         @ValueSource(strings = {"/users/bob@example.com/mailboxes", "/users/bob@example.com/mailboxes/Archive",
@@ -5205,7 +5221,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailSupportProfile extends ShippedProfile implements BaselineDestructiveWritesContract, MailboxPurgeDeniedContract,
-        DelegationRemovalDeniedContract, MailboxTriageDeniedContract {
+        DelegationRemovalDeniedContract, MailboxTriageDeniedContract, MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {
@@ -5231,6 +5247,12 @@ class WebAdminProxyIntegrationTest {
         void shouldKeepMailboxCreationAndReindexing() {
             proxy().when().put("/users/bob@example.com/mailboxes/Archive").then().statusCode(200);
             proxy().when().post("/users/bob@example.com/mailboxes?task=reIndex").then().statusCode(200);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"subscribeAll", "recomputeFastViewProjectionItems"})
+        void shouldKeepTheOtherMailboxesTasksOfTheConsole(String task) {
+            proxy().when().post("/users/bob@example.com/mailboxes?task=" + task).then().statusCode(200);
         }
     }
 
@@ -5388,7 +5410,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     class LinagoraMailSupportProfileLdapRest extends GlobalLdapRestManagedProfile implements BaselineDestructiveWritesContract,
-        MailboxPurgeDeniedContract, DelegationRemovalDeniedContract, MailboxTriageDeniedContract {
+        MailboxPurgeDeniedContract, DelegationRemovalDeniedContract, MailboxTriageDeniedContract, MailboxesRestoreDeniedContract {
 
         @Override
         String profile() {
