@@ -371,8 +371,12 @@ let one tenant read another tenant's directory — the two leading rules allow t
 `action=copyFrom` and `sourceDomain` equals `{domain}`, and deny any other request carrying
 `sourceDomain`, whatever the spelling of the action (the backend matches it case-insensitively) and
 with or without `ldapFilter`, even for holders without a `domain` restriction such as the calendar
-support profile. A copy without `sourceDomain` is refused by the backend; and, as with
-the mail baseline, every unscoped endpoint.
+support profile. A copy without `sourceDomain` is refused by the backend; the domain-wide wipe
+(`POST /domains/{domain}?action=deleteData`, which erases the data of every user of the domain) and
+creating or removing the domain itself (`PUT`/`DELETE /domains/{domain}`): the broad
+`/domains/{domain}` rule carries no verb, so leading denies withhold them from every profile including
+the baseline, the calendar support profile included; and, as with the mail baseline, every unscoped
+endpoint.
 
 **Use as**: a starting point, same caveats as the mail baseline.
 
@@ -380,7 +384,7 @@ Example — deny rules first, then the baseline:
 
 ```json
 "allowed.urls": [
-  {"denied": true, "verb": ["POST"], "endpoint": "/domains/{domain}?action=deleteData"},
+  {"denied": true, "verb": ["POST"], "endpoint": "/users/{user}?action=deleteData"},
   {"include": "classpath://functional-admin-calendar-baseline.json"}
 ]
 ```
@@ -456,7 +460,8 @@ same address-book and booking-link `DELETE` carve-outs as the calendar admin pro
 `{"include": "classpath://functional-admin-calendar-baseline.json"}`.
 
 **Withholds**: the two `action=deleteData` wipes, every other `DELETE` under
-`/users/%@{domain}/*`, and, through the included baseline, cross-domain address book copies.
+`/users/%@{domain}/*`, and, through the included baseline, cross-domain address book copies and the
+creation and removal of a domain (`PUT`/`DELETE /domains/{domain}`).
 
 **Use as-is**: yes.
 
