@@ -114,6 +114,14 @@
         <dependency>
             <groupId>com.linagora.tmail</groupId>
             <artifactId>logback-json-classic</artifactId>
+            <exclusions>
+                <!-- logback-contrib pins logback-core 1.4.14 (CVE-2024-12798, CVE-2025-11226, ...):
+                     logback-core comes from logback-classic, whose version the James BOM manages -->
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>logback-core</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
