@@ -3888,12 +3888,38 @@ class WebAdminProxyIntegrationTest {
     }
 
     /**
+     * Every profile including {@code functional-admin-calendar-baseline.json}: the baseline withholds the domain-wide
+     * wipe and the domain lifecycle, whatever the profile grants below the domain.
+     */
+    interface CalendarBaselineDestructiveDomainWritesContract {
+
+        io.restassured.specification.RequestSpecification proxy();
+
+        @Test
+        default void shouldReturn403WhenDeletingAllUsersDataOfADomain() {
+            proxy().when().post("/domains/example.com?action=deleteData").then().statusCode(403);
+        }
+
+        @Test
+        default void shouldReturn403WhenCreatingOrRemovingADomain() {
+            proxy().when().delete("/domains/example.com").then().statusCode(403);
+            proxy().when().put("/domains/example.com").then().statusCode(403);
+        }
+
+        @Test
+        default void shouldAllowReadingTheDomain() {
+            proxy().when().get("/domains/example.com").then().statusCode(200);
+            proxy().when().get("/domains/example.com/team-calendars").then().statusCode(200);
+        }
+    }
+
+    /**
      * These profile tests only assert which requests the ACL lets through, and every stub is
      * constant, so the servers are started once for the whole class rather than per test.
      */
     @Nested
     @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-    class CalendarBaselineProfile {
+    class CalendarBaselineProfile implements CalendarBaselineDestructiveDomainWritesContract {
 
         private ClientAndServer oidcMockServer;
         private ClientAndServer backendMockServer;
@@ -3964,7 +3990,8 @@ class WebAdminProxyIntegrationTest {
             return WebAdminProxyConfiguration.from(configFile.toFile());
         }
 
-        private io.restassured.specification.RequestSpecification proxy() {
+        @Override
+        public io.restassured.specification.RequestSpecification proxy() {
             return given().port(proxyServer.getPort())
                 .header("Authorization", "Bearer " + VALID_TOKEN);
         }
@@ -4132,7 +4159,7 @@ class WebAdminProxyIntegrationTest {
 
     @Nested
     @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-    class LinagoraCalendarSupportProfile {
+    class LinagoraCalendarSupportProfile implements CalendarBaselineDestructiveDomainWritesContract {
 
         private ClientAndServer oidcMockServer;
         private ClientAndServer backendMockServer;
@@ -4200,7 +4227,8 @@ class WebAdminProxyIntegrationTest {
             return WebAdminProxyConfiguration.from(configFile.toFile());
         }
 
-        private io.restassured.specification.RequestSpecification proxy() {
+        @Override
+        public io.restassured.specification.RequestSpecification proxy() {
             return given().port(proxyServer.getPort())
                 .header("Authorization", "Bearer " + VALID_TOKEN);
         }
