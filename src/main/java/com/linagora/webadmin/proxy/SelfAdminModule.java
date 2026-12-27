@@ -61,6 +61,7 @@ public class SelfAdminModule extends AbstractModule {
         bind(JsonTransformer.class).in(Scopes.SINGLETON);
         bind(DropWizardMetricFactory.class).in(Scopes.SINGLETON);
 
+        bind(LogoutTokenVerifier.class).in(Scopes.SINGLETON);
         bind(BackchannelLogoutRoutes.class).in(Scopes.SINGLETON);
         bind(MetricsRoutes.class).in(Scopes.SINGLETON);
         bind(HealthCheckRoutes.class).in(Scopes.SINGLETON);

@@ -16,12 +16,16 @@ package com.linagora.webadmin.proxy;
 import java.io.ByteArrayOutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import jakarta.inject.Inject;
@@ -36,8 +40,11 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelException;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.timeout.WriteTimeoutHandler;
 import reactor.core.publisher.Mono;
 import reactor.netty.ByteBufFlux;
 import reactor.netty.DisposableServer;
@@ -55,6 +62,68 @@ public class WebAdminProxy implements Startable {
     }
 
     private static final class RequestBodyTooLargeException extends RuntimeException {
+    }
+
+    private static final class TooManyBufferedBodiesException extends RuntimeException {
+    }
+
+    /**
+     * A request body held in memory until the backend answers. The chunks it was received in are kept as they are, but
+     * for the small ones, merged: a body sent byte by byte would take many times its size. Its size counts against the
+     * budget shared by every request.
+     */
+    private final class RequestBody {
+        private final List<byte[]> chunks = new ArrayList<>();
+        private final ByteArrayOutputStream smallChunks = new ByteArrayOutputStream();
+        private long size = 0;
+        private boolean released = false;
+
+        synchronized void add(byte[] chunk) {
+            if (released) {
+                return;
+            }
+            if (size + chunk.length > configuration.maxRequestBodySize()) {
+                throw new RequestBodyTooLargeException();
+            }
+            if (bufferedRequestBodies.addAndGet(chunk.length) > configuration.maxBufferedRequestBodies()) {
+                bufferedRequestBodies.addAndGet(-chunk.length);
+                throw new TooManyBufferedBodiesException();
+            }
+            size += chunk.length;
+            if (chunk.length < MIN_CHUNK_SIZE) {
+                smallChunks.writeBytes(chunk);
+                if (smallChunks.size() >= MIN_CHUNK_SIZE) {
+                    flushSmallChunks();
+                }
+            } else {
+                flushSmallChunks();
+                chunks.add(chunk);
+            }
+        }
+
+        private void flushSmallChunks() {
+            if (smallChunks.size() > 0) {
+                chunks.add(smallChunks.toByteArray());
+                smallChunks.reset();
+            }
+        }
+
+        synchronized boolean isEmpty() {
+            return size == 0;
+        }
+
+        synchronized ByteBuf asByteBuf() {
+            flushSmallChunks();
+            return Unpooled.wrappedBuffer(Math.max(16, chunks.size()), chunks.toArray(byte[][]::new));
+        }
+
+        synchronized void release() {
+            if (!released) {
+                released = true;
+                bufferedRequestBodies.addAndGet(-size);
+                chunks.clear();
+            }
+        }
     }
 
     private static final class RequestBodyNotReceivedException extends RuntimeException {
@@ -80,6 +149,12 @@ public class WebAdminProxy implements Startable {
     private static final String BACKEND_UNAUTHORIZED_MESSAGE =
         "Webadmin backend rejected the proxy credentials: check the 'webadmin.token' configuration";
 
+    private static final int MIN_CHUNK_SIZE = 4 * 1024;
+    private static final int MAX_LOGGED_BODY_SIZE = 8 * 1024;
+    /** The {@code b64token} of RFC 6750 section 2.1: no provider issued a token holding anything else. */
+    private static final Pattern BEARER_TOKEN = Pattern.compile("[A-Za-z0-9._~+/-]+=*");
+
+    private final AtomicLong bufferedRequestBodies = new AtomicLong();
     private final WebAdminProxyConfiguration configuration;
     private final OidcTokenCache tokenCache;
     private final AllowedUrlsHandler allowedUrlsHandler;
@@ -109,6 +184,9 @@ public class WebAdminProxy implements Startable {
             .port(configuration.port())
             .readTimeout(configuration.requestReadTimeout())
             .requestTimeout(configuration.requestTimeout())
+            // A caller that stops reading its answer would keep the backend connection
+            .doOnChannelInit((observer, channel, remoteAddress) -> channel.pipeline()
+                .addFirst(new WriteTimeoutHandler(configuration.requestReadTimeout().toMillis(), TimeUnit.MILLISECONDS)))
             .handle(this::forwardRequest)
             .bindNow();
         LOGGER.info("WebAdmin proxy listening on port {}", server.port());
@@ -144,7 +222,10 @@ public class WebAdminProxy implements Startable {
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
             return response.status(401).send();
         }
-        String token = authHeader.substring("Bearer ".length());
+        String token = authHeader.substring("Bearer ".length()).trim();
+        if (!BEARER_TOKEN.matcher(token).matches()) {
+            return response.status(401).send();
+        }
 
         Optional<String> pathPrefix = configuration.pathPrefixOf(rawPath(request.uri()));
         if (pathPrefix.isEmpty()) {
@@ -168,9 +249,12 @@ public class WebAdminProxy implements Startable {
         return tokenCache.resolve(pathPrefix.get(), token)
             .flatMap(auth -> auth.checkUserAuthorized()
                 .then(checkUrlAccess(auth, request.method().name(), target))
-                .flatMap(forcedAccept -> readBody(request)
-                    .flatMap(payload -> checkNotAForm(request, payload)
-                        .then(dispatchToBackend(request, response, target, payload, auth, forcedAccept))))
+                .flatMap(forcedAccept -> Mono.usingWhen(
+                    Mono.fromSupplier(RequestBody::new),
+                    payload -> readBody(request, payload)
+                        .then(Mono.defer(() -> checkNotAForm(request, payload)))
+                        .then(Mono.defer(() -> dispatchToBackend(request, response, target, payload, auth, forcedAccept))),
+                    payload -> Mono.fromRunnable(payload::release)))
                 .contextWrite(ReactorUtils.context("request",
                     MDCBuilder.create()
                         .addToContext(MDCBuilder.USER, auth.user())
@@ -182,11 +266,22 @@ public class WebAdminProxy implements Startable {
                 response.status(HttpResponseStatus.UNSUPPORTED_MEDIA_TYPE).send().then())
             .onErrorResume(RequestBodyTooLargeException.class, e ->
                 response.status(HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE).send().then())
+            .onErrorResume(TooManyBufferedBodiesException.class, e ->
+                ReactorUtils.logAsMono(() -> LOGGER.warn("Request refused: the request bodies held in memory reached request.body.max.total.size"))
+                    .then(serviceUnavailable(response)))
+            .onErrorResume(TokenResolutionUnavailableException.class, e -> serviceUnavailable(response))
             .onErrorResume(RequestBodyNotReceivedException.class, e ->
                 response.status(HttpResponseStatus.REQUEST_TIMEOUT).send().then())
             .onErrorResume(OidcAuthenticationException.class, e ->
                 ReactorUtils.logAsMono(() -> LOGGER.info("Authentication rejected", e))
                     .then(response.status(401).send().then()));
+    }
+
+    static Mono<Void> serviceUnavailable(HttpServerResponse response) {
+        return response.status(HttpResponseStatus.SERVICE_UNAVAILABLE)
+            .header("Retry-After", "1")
+            .send()
+            .then();
     }
 
     private static String rawPath(String uri) {
@@ -203,23 +298,17 @@ public class WebAdminProxy implements Startable {
         return target.startsWith("/") ? target : "/" + target;
     }
 
-    private Mono<byte[]> readBody(HttpServerRequest request) {
+    private Mono<Void> readBody(HttpServerRequest request, RequestBody body) {
         long maxSize = configuration.maxRequestBodySize();
         return Mono.defer(() -> {
             String contentLength = request.requestHeaders().get(CONTENT_LENGTH_HEADER);
             if (contentLength != null && Long.parseLong(contentLength) > maxSize) {
                 return Mono.error(new RequestBodyTooLargeException());
             }
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
             return request.receive().asByteArray()
-                .doOnNext(chunk -> {
-                    if (body.size() + (long) chunk.length > maxSize) {
-                        throw new RequestBodyTooLargeException();
-                    }
-                    body.writeBytes(chunk);
-                })
+                .doOnNext(body::add)
                 .onErrorMap(ChannelException.class, RequestBodyNotReceivedException::new)
-                .then(Mono.fromSupplier(body::toByteArray));
+                .then();
         });
     }
 
@@ -295,8 +384,8 @@ public class WebAdminProxy implements Startable {
      * Backends read form fields as query parameters, which rules only see in the URI.
      * No proxied route takes a form.
      */
-    private static Mono<Void> checkNotAForm(HttpServerRequest request, byte[] payload) {
-        boolean isForm = payload.length > 0 && request.requestHeaders().getAll(CONTENT_TYPE_HEADER).stream()
+    private static Mono<Void> checkNotAForm(HttpServerRequest request, RequestBody payload) {
+        boolean isForm = !payload.isEmpty() && request.requestHeaders().getAll(CONTENT_TYPE_HEADER).stream()
             .map(contentType -> contentType.trim().toLowerCase(Locale.US))
             .anyMatch(contentType -> FORM_CONTENT_TYPES.stream().anyMatch(contentType::startsWith));
         return isForm ? Mono.error(new FormBodyException()) : Mono.empty();
@@ -353,7 +442,7 @@ public class WebAdminProxy implements Startable {
     }
 
     private Mono<Void> dispatchToBackend(HttpServerRequest request, HttpServerResponse response, String target,
-                                          byte[] payload, AuthenticatedRequest auth, Optional<String> forcedAccept) {
+                                          RequestBody payload, AuthenticatedRequest auth, Optional<String> forcedAccept) {
         requestsMetric.increment();
         HttpClient backendClient = backendClients.get(auth.clientConfiguration().webadminBackend());
         String webadminToken = auth.clientConfiguration().webadminToken();
@@ -371,22 +460,37 @@ public class WebAdminProxy implements Startable {
             })
             .request(request.method())
             .uri(target)
-            .send((req, out) -> out.sendByteArray(Mono.just(payload)))
-            .response((res, body) -> writeBackendResponse(response, res, body))))
+            .send((req, out) -> out.send(Mono.fromSupplier(payload::asByteBuf)))
+            .response((res, body) -> {
+                // Not once the answer is relayed: a caller reading it slowly would keep the room of its request
+                payload.release();
+                return writeBackendResponse(response, res, body);
+            })))
         .then();
     }
 
     private static NettyOutbound writeBackendResponse(HttpServerResponse response,
                                                        HttpClientResponse res,
                                                        ByteBufFlux body) {
-        Mono<byte[]> aggregated = body.aggregate().asByteArray()
-            .switchIfEmpty(Mono.just(new byte[0]));
         if (res.status().code() == HttpResponseStatus.UNAUTHORIZED.code()) {
-            return rejectBackendUnauthorized(response, res, aggregated);
+            return rejectBackendUnauthorized(response, res, loggedBody(body));
         }
         response.status(res.status());
         res.responseHeaders().forEach(entry -> response.header(entry.getKey(), entry.getValue()));
-        return response.sendByteArray(aggregated);
+        // Streamed: an answer may be far larger than the heap (a stored mail, an export)
+        return response.send(body.retain());
+    }
+
+    /**
+     * The beginning of a backend body, the rest being read and dropped.
+     */
+    private static Mono<String> loggedBody(ByteBufFlux body) {
+        return body.asByteArray()
+            .reduceWith(ByteArrayOutputStream::new, (head, chunk) -> {
+                head.write(chunk, 0, Math.min(chunk.length, MAX_LOGGED_BODY_SIZE - head.size()));
+                return head;
+            })
+            .map(head -> head.toString(StandardCharsets.UTF_8));
     }
 
     /**
@@ -396,11 +500,11 @@ public class WebAdminProxy implements Startable {
      */
     private static NettyOutbound rejectBackendUnauthorized(HttpServerResponse response,
                                                            HttpClientResponse res,
-                                                           Mono<byte[]> backendBody) {
+                                                           Mono<String> backendBody) {
         response.status(HttpResponseStatus.INTERNAL_SERVER_ERROR);
         return response.sendByteArray(backendBody
             .doOnNext(body -> LOGGER.error("Backend rejected the configured webadmin token (401) for {} {}: {}",
-                res.method().name(), res.uri(), new String(body, StandardCharsets.UTF_8)))
+                res.method().name(), res.uri(), body))
             .map(body -> BACKEND_UNAUTHORIZED_MESSAGE.getBytes(StandardCharsets.UTF_8)));
     }
 }

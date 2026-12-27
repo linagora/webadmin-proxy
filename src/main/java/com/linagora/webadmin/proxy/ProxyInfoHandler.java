@@ -46,6 +46,7 @@ public class ProxyInfoHandler {
                 LOGGER.info("Access forbidden for whoami endpoint", e);
                 return response.status(403).send().then();
             })
+            .onErrorResume(TokenResolutionUnavailableException.class, e -> WebAdminProxy.serviceUnavailable(response))
             .onErrorResume(OidcAuthenticationException.class, e -> {
                 LOGGER.info("Authentication rejected for whoami endpoint", e);
                 return response.status(401).send().then();
@@ -60,6 +61,7 @@ public class ProxyInfoHandler {
                 LOGGER.info("Access forbidden for myDomain endpoint", e);
                 return response.status(403).send().then();
             })
+            .onErrorResume(TokenResolutionUnavailableException.class, e -> WebAdminProxy.serviceUnavailable(response))
             .onErrorResume(OidcAuthenticationException.class, e -> {
                 LOGGER.info("Authentication rejected for myDomain endpoint", e);
                 return response.status(401).send().then();

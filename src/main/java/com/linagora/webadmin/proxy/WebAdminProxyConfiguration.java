@@ -27,8 +27,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,14 +51,18 @@ public record WebAdminProxyConfiguration(int port,
                                           List<String> corsAllowOrigins,
                                           long maxRequestBodySize,
                                           Duration requestReadTimeout,
-                                          Duration requestTimeout) {
+                                          Duration requestTimeout,
+                                          long maxBufferedRequestBodies,
+                                          int maxConcurrentTokenResolutions) {
 
     static final long DEFAULT_MAX_REQUEST_BODY_SIZE = 100L * 1024 * 1024;
+    static final int DEFAULT_MAX_CONCURRENT_TOKEN_RESOLUTIONS = 64;
     static final Duration DEFAULT_REQUEST_READ_TIMEOUT = Duration.ofSeconds(30);
     static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofMinutes(5);
 
     private static final List<String> OIDC_PROVIDER_KEYS = List.of("oidc.userInfo.url", "oidc.introspect.url",
-        "oidc.introspect.credentials", "oidc.audience", "oidc.claim.authenticated.user");
+        "oidc.introspect.credentials", "oidc.audience", "oidc.claim.authenticated.user", "oidc.jwks.url", "oidc.issuer");
+    private static final Set<String> HTTP_METHODS = Set.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE");
     private static final Pattern PATH_PREFIX_PATTERN = Pattern.compile("(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+");
 
     public List<ClientConfiguration> clientsForId(String clientId) {
@@ -114,6 +120,19 @@ public record WebAdminProxyConfiguration(int port,
         if (oidcProviders.isEmpty()) {
             throw new IllegalArgumentException("No OIDC provider is configured: set the oidc.* keys or oidc.providers");
         }
+        if (maxBufferedRequestBodies < maxRequestBodySize) {
+            throw new IllegalArgumentException("request.body.max.total.size must be at least request.body.max.size");
+        }
+        if (maxConcurrentTokenResolutions < 1) {
+            throw new IllegalArgumentException("oidc.max.concurrent.resolutions must be at least 1");
+        }
+        long verifyingProviders = oidcProviders.values().stream()
+            .filter(provider -> provider.backchannelLogout().isPresent())
+            .count();
+        if (verifyingProviders != 0 && verifyingProviders != oidcProviders.size()) {
+            throw new IllegalArgumentException("oidc.jwks.url and oidc.issuer must be set for every OIDC provider or for"
+                + " none: the logout tokens of the others would be refused");
+        }
         Map<String, String> providerByPrefix = new HashMap<>();
         for (Map.Entry<String, ClientConfiguration> entry : clients) {
             ClientConfiguration client = entry.getValue();
@@ -148,6 +167,8 @@ public record WebAdminProxyConfiguration(int port,
         private long maxRequestBodySize = DEFAULT_MAX_REQUEST_BODY_SIZE;
         private Duration requestReadTimeout = DEFAULT_REQUEST_READ_TIMEOUT;
         private Duration requestTimeout = DEFAULT_REQUEST_TIMEOUT;
+        private Optional<Long> maxBufferedRequestBodies = Optional.empty();
+        private int maxConcurrentTokenResolutions = DEFAULT_MAX_CONCURRENT_TOKEN_RESOLUTIONS;
 
         public Builder port(int port) {
             this.port = port;
@@ -209,10 +230,28 @@ public record WebAdminProxyConfiguration(int port,
             return this;
         }
 
+        public Builder maxBufferedRequestBodies(long maxBufferedRequestBodies) {
+            this.maxBufferedRequestBodies = Optional.of(maxBufferedRequestBodies);
+            return this;
+        }
+
+        public Builder maxConcurrentTokenResolutions(int maxConcurrentTokenResolutions) {
+            this.maxConcurrentTokenResolutions = maxConcurrentTokenResolutions;
+            return this;
+        }
+
+        /**
+         * Half the heap, so that requests cannot exhaust it, but always room for one body of the largest size.
+         */
+        private long defaultMaxBufferedRequestBodies() {
+            return Math.max(maxRequestBodySize, Runtime.getRuntime().maxMemory() / 2);
+        }
+
         public WebAdminProxyConfiguration build() {
             WebAdminProxyConfiguration configuration = new WebAdminProxyConfiguration(port, Collections.unmodifiableMap(new LinkedHashMap<>(oidcProviders)),
                 List.copyOf(clients), selfAdminPort, selfAdminEnabled, List.copyOf(corsAllowOrigins),
-                maxRequestBodySize, requestReadTimeout, requestTimeout);
+                maxRequestBodySize, requestReadTimeout, requestTimeout,
+                maxBufferedRequestBodies.orElseGet(this::defaultMaxBufferedRequestBodies), maxConcurrentTokenResolutions);
             configuration.validate();
             return configuration;
         }
@@ -254,6 +293,12 @@ public record WebAdminProxyConfiguration(int port,
         Optional.ofNullable(root.get("request.timeout"))
             .map(node -> DurationParser.parse(resolve(node.asText()), ChronoUnit.SECONDS))
             .ifPresent(builder::requestTimeout);
+        Optional.ofNullable(root.get("request.body.max.total.size"))
+            .map(node -> Size.parse(resolve(node.asText())).asBytes())
+            .ifPresent(builder::maxBufferedRequestBodies);
+        Optional.ofNullable(root.get("oidc.max.concurrent.resolutions"))
+            .map(node -> Integer.parseInt(resolve(node.asText())))
+            .ifPresent(builder::maxConcurrentTokenResolutions);
 
         WebAdminProxyConfiguration config = builder.build();
         LOGGER.info("Configuration loaded: port={}, selfAdminEnabled={}, selfAdminPort={}, oidcProviders={}, clients={}",
@@ -308,7 +353,29 @@ public record WebAdminProxyConfiguration(int port,
         IntrospectionEndpoint introspectionEndpoint = new IntrospectionEndpoint(introspectUrl, introspectCredentials);
         List<String> audiences = parseStringList(requiredField(name, node, "oidc.audience"));
         String userClaim = resolve(requiredField(name, node, "oidc.claim.authenticated.user").asText());
-        return new OidcConfiguration(userInfoUrl, introspectionEndpoint, audiences, userClaim, cacheExpiration);
+        return new OidcConfiguration(userInfoUrl, introspectionEndpoint, audiences, userClaim, cacheExpiration,
+            parseBackchannelLogout(name, node));
+    }
+
+    private static Optional<BackchannelLogoutConfiguration> parseBackchannelLogout(String name, JsonNode node) throws IOException {
+        if (!node.has("oidc.jwks.url") && !node.has("oidc.issuer")) {
+            return Optional.empty();
+        }
+        return Optional.of(new BackchannelLogoutConfiguration(
+            URI.create(requiredText(name, node, "oidc.jwks.url")).toURL(),
+            requiredText(name, node, "oidc.issuer")));
+    }
+
+    /**
+     * A blank issuer, such as an unset environment variable, would accept the tokens of any issuer.
+     */
+    private static String requiredText(String provider, JsonNode node, String key) {
+        JsonNode value = requiredField(provider, node, key);
+        String text = value.isTextual() ? resolve(value.asText()) : "";
+        if (text.isBlank()) {
+            throw new IllegalArgumentException("OIDC provider '" + provider + "': " + key + " must be a non-blank string");
+        }
+        return text;
     }
 
     private static JsonNode requiredField(String provider, JsonNode node, String key) {
@@ -390,12 +457,42 @@ public record WebAdminProxyConfiguration(int port,
         JsonNode verbsNode = verbNode(urlNode);
         if (verbsNode != null) {
             rejectEmptyVerbs(urlNode, verbsNode);
-            verbsNode.forEach(v -> verbs.add(v.asText()));
+            verbsNode.forEach(v -> verbs.add(verb(urlNode, v)));
         }
-        boolean denied = Optional.ofNullable(urlNode.get("denied"))
-            .map(JsonNode::asBoolean)
-            .orElse(false);
-        return new AllowedUrl(verbs, endpointNode.asText(), denied, forcedAccept(urlNode));
+        return new AllowedUrl(verbs, endpoint(urlNode, endpointNode), denied(urlNode), forcedAccept(urlNode));
+    }
+
+    /**
+     * Read leniently, {@code "denied": "yes"} would be {@code false} and turn a deny into a grant of the same route.
+     */
+    private static boolean denied(JsonNode urlNode) {
+        JsonNode deniedNode = urlNode.get("denied");
+        if (deniedNode == null) {
+            return false;
+        }
+        if (!deniedNode.isBoolean()) {
+            throw new IllegalArgumentException("Invalid allowed.urls rule " + urlNode + ": 'denied' must be true or false");
+        }
+        return deniedNode.booleanValue();
+    }
+
+    /**
+     * An endpoint or a verb that no request can carry makes a rule that never applies: a deny would then let through
+     * what it reads as refusing.
+     */
+    private static String endpoint(JsonNode urlNode, JsonNode endpointNode) {
+        if (!endpointNode.isTextual() || !endpointNode.textValue().startsWith("/")) {
+            throw new IllegalArgumentException("Invalid allowed.urls rule " + urlNode + ": 'endpoint' must be a string starting with '/'");
+        }
+        return endpointNode.textValue();
+    }
+
+    private static String verb(JsonNode urlNode, JsonNode verbNode) {
+        if (!verbNode.isTextual() || !HTTP_METHODS.contains(verbNode.textValue().toUpperCase(Locale.US))) {
+            throw new IllegalArgumentException("Invalid allowed.urls rule " + urlNode + ": " + verbNode
+                + " is not one of the verbs " + HTTP_METHODS.stream().sorted().toList());
+        }
+        return verbNode.textValue();
     }
 
     /**

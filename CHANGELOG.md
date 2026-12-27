@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 ### Added
 
 - Rules in `allowed.urls` gain an optional `accept` field: the backend then receives that `Accept` header in place of the caller's, so a route can be pinned to a single representation (#80, #81)
+- `oidc.jwks.url` and `oidc.issuer` make the proxy verify the back-channel logout tokens (signature, issuer, audience, date, logout event). Without them they are still accepted unverified, and the proxy warns at startup: set both
+- `request.body.max.total.size` bounds the memory all request bodies hold together (default: half of the heap), and `oidc.max.concurrent.resolutions` the tokens validated at once (default: 64). Above either, the proxy answers `503` with `Retry-After`
+
+### Changed
+
+- Backend answers are streamed instead of being held whole in memory, and request bodies are no longer copied
+- A rule whose `denied` is not a JSON boolean, whose `endpoint` is not a string starting with `/`, or which lists an unknown verb is now a startup error. A `"denied": "true"` was read as an allow rule: check your configuration before upgrading
 
 ### Fixed
 
@@ -27,6 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The `linagora-mail-functional-support.json` profile now refuses writes (`POST`/`PUT`/`PATCH`/`DELETE`) on the domain signature templates (`/domains/{domain}/signature-templates`, including `?action=apply`, which overwrites each user's main signature) and on the domain contacts (`/domains/{domain}/contacts`), which the baseline's `/domains/{domain}/*` grant let a tenant support agent perform (#85, #86)
 - The calendar baseline (`functional-admin-calendar-baseline.json`) now withholds, from every profile including it, the domain-wide data wipe (`POST /domains/{domain}?action=deleteData`) and the creation and removal of the domain (`PUT`/`DELETE /domains/{domain}`), which its verb-less `/domains/{domain}` grant let through: a Twake Calendar tenant administrator could erase the data of every user of their domain or remove the domain, and `linagora-calendar-support-profile.json` let a support agent remove any domain (#90)
 - The support and admin profiles now refuse the mailboxes restore, which they no longer let through to the backend
+- The mail baseline and `ldap-rest-managed-denials.json`, hence every shipped mail profile but `linagora-mail-admin-profile.json`, now refuse binding a team mailbox to a Twake Space (`PUT /domains/{domain}/team-mailboxes/{name}/space`): with a `deletedAt`, it removes the members of the team mailbox and lets the next purge delete it. Grant it before the baseline where it is needed
+- The calendar baseline only lets name administrators of a domain among its own users. Removing one of another domain stays allowed
+- A cached token no longer outlives its `exp`
+- A bearer token that cannot be one (RFC 6750) is refused without calling the OIDC provider
 
 ### Kept from before
 

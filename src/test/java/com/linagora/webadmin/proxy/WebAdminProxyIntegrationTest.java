@@ -522,6 +522,46 @@ class WebAdminProxyIntegrationTest {
 
     // --- 401 scenarios ---
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer ", "Bearer a b", "Bearer <script>", "Bearer =abc", "Bearer t%6Fken"})
+    void shouldReturn401WithoutCallingTheProviderWhenTheTokenCannotBeOne(String authorization) {
+        stubValidToken();
+
+        given().port(proxyServer.getPort()).header("Authorization", authorization)
+            .when().get("/domains")
+            .then().statusCode(401);
+
+        oidcMock.verify(request(), VerificationTimes.exactly(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/domains", "/.proxy/whoami", "/.proxy/myDomain", "/.proxy/allowed/urls"})
+    void shouldReturn503WhenTooManyTokensAreBeingResolved(String path) throws Exception {
+        proxyServer.stop();
+        WebAdminProxyConfiguration base = buildConfig();
+        proxyServer = WebAdminProxyGuiceServer.forModule(new WebAdminProxyModule(WebAdminProxyConfiguration.builder()
+            .oidcConfiguration(base.oidcConfiguration())
+            .clients(base.clients())
+            .maxConcurrentTokenResolutions(1)
+            .build()));
+        proxyServer.start();
+        oidcMock.when(request()).respond(response().withStatusCode(401).withDelay(java.util.concurrent.TimeUnit.SECONDS, 5));
+
+        try (Socket pending = new Socket("localhost", proxyServer.getPort())) {
+            pending.getOutputStream().write(("GET /domains HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer random-1\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+            pending.getOutputStream().flush();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(4)).untilAsserted(() ->
+                oidcMock.verify(request(), VerificationTimes.atLeast(1)));
+
+            given().port(proxyServer.getPort()).header("Authorization", "Bearer random-2")
+                .when().get(path)
+                .then().statusCode(503).header("Retry-After", "1");
+        }
+
+        oidcMock.verify(request().withHeader("Authorization", "Bearer random-2"), VerificationTimes.exactly(0));
+    }
+
     @Test
     void shouldReturn401WhenNoAuthorizationHeader() {
         Response response = given()
@@ -1292,6 +1332,172 @@ class WebAdminProxyIntegrationTest {
             assertThat(sendRawRequest("POST", "/domains", "Transfer-Encoding: chunked\r\n", CHUNKED_HELLO_WORLD)).isEqualTo(413);
 
             backendMock.verify(request(), VerificationTimes.exactly(0));
+        }
+
+        /**
+         * The backend only sends the end of its answer once the caller got the beginning: an answer held
+         * whole by the proxy would never come.
+         */
+        @Test
+        void shouldStreamTheAnswerOfTheBackend() throws Exception {
+            byte[] chunk = new byte[64 * 1024];
+            java.util.concurrent.CountDownLatch beginningReceived = new java.util.concurrent.CountDownLatch(1);
+            com.sun.net.httpserver.HttpServer backend = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("localhost", 0), 0);
+            backend.createContext("/", exchange -> {
+                exchange.sendResponseHeaders(200, 2L * chunk.length);
+                try (OutputStream body = exchange.getResponseBody()) {
+                    body.write(chunk);
+                    body.flush();
+                    if (beginningReceived.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                        body.write(chunk);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            backend.start();
+            try {
+                proxyServer.stop();
+                proxyServer = WebAdminProxyGuiceServer.forModule(new WebAdminProxyModule(WebAdminProxyConfiguration.builder()
+                    .oidcConfiguration(buildConfig().oidcConfiguration())
+                    .addClient(CLIENT_ID, ClientConfiguration.builder()
+                        .webadminBackend("http://localhost:" + backend.getAddress().getPort())
+                        .webadminToken(WEBADMIN_TOKEN)
+                        .build())
+                    .build()));
+                proxyServer.start();
+                stubValidToken();
+
+                java.net.URLConnection connection = java.net.URI.create("http://localhost:" + proxyServer.getPort() + "/mail").toURL().openConnection();
+                connection.setRequestProperty("Authorization", "Bearer " + VALID_TOKEN);
+                connection.setReadTimeout(5000);
+                try (var body = connection.getInputStream()) {
+                    assertThat(body.readNBytes(1)).hasSize(1);
+                    beginningReceived.countDown();
+                    assertThat(body.transferTo(OutputStream.nullOutputStream())).isEqualTo(2L * chunk.length - 1);
+                }
+            } finally {
+                backend.stop(0);
+            }
+        }
+
+        @Test
+        void aCallerThatStopsReadingShouldNotHoldTheProxy() throws Exception {
+            java.util.concurrent.CountDownLatch backendReleased = new java.util.concurrent.CountDownLatch(1);
+            com.sun.net.httpserver.HttpServer backend = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("localhost", 0), 0);
+            backend.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+            backend.createContext("/endless", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, 0);
+                try (OutputStream body = exchange.getResponseBody()) {
+                    while (true) {
+                        body.write(new byte[64 * 1024]);
+                    }
+                } catch (IOException e) {
+                    backendReleased.countDown();
+                }
+            });
+            backend.createContext("/short", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+            });
+            backend.start();
+            try {
+                proxyServer.stop();
+                proxyServer = WebAdminProxyGuiceServer.forModule(new WebAdminProxyModule(WebAdminProxyConfiguration.builder()
+                    .oidcConfiguration(buildConfig().oidcConfiguration())
+                    .addClient(CLIENT_ID, ClientConfiguration.builder()
+                        .webadminBackend("http://localhost:" + backend.getAddress().getPort())
+                        .webadminToken(WEBADMIN_TOKEN)
+                        .build())
+                    .requestReadTimeout(Duration.ofSeconds(3))
+                    .maxRequestBodySize(10)
+                    .maxBufferedRequestBodies(10)
+                    .build()));
+                proxyServer.start();
+                stubValidToken();
+
+                try (Socket slowReader = new Socket("localhost", proxyServer.getPort())) {
+                    slowReader.getOutputStream().write(("POST /endless HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + VALID_TOKEN
+                        + "\r\nContent-Length: 10\r\n\r\nhelloworld").getBytes(StandardCharsets.UTF_8));
+                    assertThat(slowReader.getInputStream().read()).isEqualTo('H');
+
+                    // The room of its body was given back when the answer began
+                    assertThat(sendRawRequest("POST", "/short", "Content-Length: 10\r\n", "helloworld")).isEqualTo(200);
+                    assertThat(backendReleased.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                }
+            } finally {
+                backend.stop(0);
+            }
+        }
+
+        @Test
+        void shouldReturn503WhenTheBodiesHeldInMemoryReachTheirBudget() throws Exception {
+            proxyServer.stop();
+            WebAdminProxyConfiguration base = buildConfig();
+            proxyServer = WebAdminProxyGuiceServer.forModule(new WebAdminProxyModule(WebAdminProxyConfiguration.builder()
+                .oidcConfiguration(base.oidcConfiguration())
+                .clients(base.clients())
+                .maxRequestBodySize(10)
+                .maxBufferedRequestBodies(10)
+                .build()));
+            proxyServer.start();
+            stubValidToken();
+            backendMock.when(request().withPath("/slow")).respond(response().withStatusCode(200)
+                .withDelay(java.util.concurrent.TimeUnit.SECONDS, 3));
+            backendMock.when(request().withPath("/domains")).respond(response().withStatusCode(200));
+
+            java.util.concurrent.CompletableFuture<Integer> slow = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return sendRawRequest("POST", "/slow", "Content-Length: 10\r\n", "helloworld");
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                backendMock.verify(request().withPath("/slow"), VerificationTimes.once()));
+
+            assertThat(sendRawRequest("POST", "/domains", "Content-Length: 1\r\n", "x")).isEqualTo(503);
+            // A request without body needs no room
+            assertThat(sendRawRequest("GET", "/domains")).isEqualTo(200);
+
+            assertThat(slow.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+            // The room is given back once the backend answered
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(sendRawRequest("POST", "/domains", "Content-Length: 1\r\n", "x")).isEqualTo(200));
+        }
+
+        @Test
+        void shouldForwardABodyReceivedInSmallChunksUntouched() throws Exception {
+            stubValidToken();
+            stubBackendForAnyRequest();
+            StringBuilder chunked = new StringBuilder();
+            StringBuilder body = new StringBuilder();
+            for (int i = 0; i < 3000; i++) {
+                String chunk = i % 1000 == 0 ? "L".repeat(5000) : String.valueOf(i);
+                body.append(chunk);
+                chunked.append(Integer.toHexString(chunk.length())).append("\r\n").append(chunk).append("\r\n");
+            }
+
+            assertThat(sendRawRequest("POST", "/domains", "Transfer-Encoding: chunked\r\n", chunked + "0\r\n\r\n")).isEqualTo(200);
+
+            backendMock.verify(request().withBody(body.toString()), VerificationTimes.once());
+        }
+
+        @Test
+        void shouldForwardALargeBodyUntouched() {
+            stubValidToken();
+            stubBackendForAnyRequest();
+            String body = "0123456789abcdef".repeat(64 * 1024);
+
+            given().port(proxyServer.getPort())
+                .header("Authorization", "Bearer " + VALID_TOKEN)
+                .body(body)
+            .when().post("/domains")
+            .then().statusCode(200);
+
+            backendMock.verify(request().withBody(body), VerificationTimes.once());
         }
 
         @Test
@@ -2469,6 +2675,66 @@ class WebAdminProxyIntegrationTest {
                 .header("Authorization", "Bearer " + VALID_TOKEN)
             .when().get("/domains")
             .then().statusCode(403);
+        }
+    }
+
+    @Nested
+    class VerifiedBackchannelLogout {
+
+        @BeforeEach
+        void setUp() throws Exception {
+            proxyServer.stop();
+            oidcMock.when(request().withPath("/jwks")).respond(response().withBody(LogoutTokenVerifierTest.jwks()));
+            oidcMock.when(request().withMethod("POST").withPath("/introspect"))
+                .respond(response().withStatusCode(200).withContentType(APPLICATION_JSON)
+                    .withBody("{\"active\":true,\"aud\":\"" + AUDIENCE + "\",\"client_id\":\"" + CLIENT_ID
+                        + "\",\"sid\":\"" + LogoutTokenVerifierTest.SID + "\"}"));
+            oidcMock.when(request().withMethod("GET").withPath("/userinfo"))
+                .respond(response().withStatusCode(200).withContentType(APPLICATION_JSON).withBody("{\"email\":\"" + USER_EMAIL + "\"}"));
+            stubBackendForAnyRequest();
+
+            WebAdminProxyConfiguration base = buildConfig();
+            OidcConfiguration oidc = base.oidcConfiguration();
+            proxyServer = WebAdminProxyGuiceServer.forModule(new WebAdminProxyModule(WebAdminProxyConfiguration.builder()
+                .oidcConfiguration(new OidcConfiguration(oidc.userInfoUrl(), oidc.introspectionEndpoint(), oidc.audiences(),
+                    oidc.userClaim(), oidc.tokenCacheExpiration(), Optional.of(new BackchannelLogoutConfiguration(
+                        new URL("http://localhost:" + oidcMockServer.getLocalPort() + "/jwks"), LogoutTokenVerifierTest.ISSUER))))
+                .clients(base.clients())
+                .selfAdminPort(0)
+                .selfAdminEnabled()
+                .build()));
+            proxyServer.start();
+        }
+
+        private int logout(String token) {
+            return given().port(proxyServer.getAdminPort())
+                .contentType("application/x-www-form-urlencoded")
+                .body("logout_token=" + token)
+            .when().post("/backchannel-logout").statusCode();
+        }
+
+        private int call() {
+            return given().port(proxyServer.getPort()).header("Authorization", "Bearer " + VALID_TOKEN).get("/domains").statusCode();
+        }
+
+        @Test
+        void aForgedLogoutTokenShouldLeaveTheCacheUntouched() {
+            assertThat(call()).isEqualTo(200);
+
+            assertThat(logout(BackchannelLogout.buildLogoutToken(LogoutTokenVerifierTest.SID))).isEqualTo(400);
+
+            assertThat(call()).isEqualTo(200);
+            oidcMock.verify(request().withPath("/introspect"), VerificationTimes.once());
+        }
+
+        @Test
+        void aLogoutTokenOfTheProviderShouldLogTheSessionOut() {
+            assertThat(call()).isEqualTo(200);
+
+            assertThat(logout(LogoutTokenVerifierTest.logoutToken()
+                .signWith(LogoutTokenVerifierTest.KEYS.getPrivate()).compact())).isEqualTo(200);
+
+            assertThat(call()).isEqualTo(401);
         }
     }
 
