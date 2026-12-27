@@ -13,13 +13,19 @@
 
 package com.linagora.webadmin.proxy;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
 import reactor.core.publisher.Mono;
 
 public record AuthenticatedRequest(String user, String clientId, ClientConfiguration clientConfiguration,
-                                    Userinfo userInfo, Optional<String> sessionId) {
+                                    Userinfo userInfo, Optional<String> sessionId, Optional<Instant> expiresAt) {
+
+    public AuthenticatedRequest(String user, String clientId, ClientConfiguration clientConfiguration,
+                                Userinfo userInfo, Optional<String> sessionId) {
+        this(user, clientId, clientConfiguration, userInfo, sessionId, Optional.empty());
+    }
 
     public Mono<Void> checkUserAuthorized() {
         List<String> authorizedUsers = clientConfiguration.authorizedUsers();

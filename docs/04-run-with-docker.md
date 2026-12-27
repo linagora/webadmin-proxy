@@ -31,6 +31,12 @@ docker run \
   linagora/webadmin-proxy
 ```
 
+## In front of the public port
+
+The proxy bounds the token validations it runs at once, but does not limit the rate of a caller. When the
+port is reachable from the Internet, put a rate limit per client address in front of it (ingress, nginx
+`limit_req`…): a flood of invalid tokens would otherwise take the validations legitimate callers need.
+
 ## With self-admin enabled
 
 To expose metrics and health-check endpoints, enable `self.webadmin.enabled` and map the admin port:

@@ -13,6 +13,7 @@
 
 package com.linagora.webadmin.proxy;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -106,7 +107,17 @@ public class OidcTokenResolver {
         // introspection value is ignored, like a missing one, rather than turned into text.
         Optional<String> sessionId = TextualJson.textualField(introspect.json(), SID_CLAIM)
             .or(() -> userInfo.claim(SID_CLAIM));
-        return Mono.just(new AuthenticatedRequest(user, clientId, clientConfiguration, userInfo, sessionId));
+        return Mono.just(new AuthenticatedRequest(user, clientId, clientConfiguration, userInfo, sessionId, expiry(introspect)));
+    }
+
+    /**
+     * Read from the JSON as a long: James exposes {@code exp} as an int, which overflows in 2038.
+     */
+    private static Optional<Instant> expiry(TokenIntrospectionResponse introspect) {
+        return Optional.ofNullable(introspect.json().get("exp"))
+            .filter(JsonNode::isNumber)
+            .map(JsonNode::longValue)
+            .map(Instant::ofEpochSecond);
     }
 
     private boolean isUserAuthorized(ClientConfiguration config, String user) {

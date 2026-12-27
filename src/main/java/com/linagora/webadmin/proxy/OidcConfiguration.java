@@ -16,6 +16,7 @@ package com.linagora.webadmin.proxy;
 import java.net.URL;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.james.jwt.introspection.IntrospectionEndpoint;
 
@@ -23,5 +24,11 @@ public record OidcConfiguration(URL userInfoUrl,
                                  IntrospectionEndpoint introspectionEndpoint,
                                  List<String> audiences,
                                  String userClaim,
-                                 Duration tokenCacheExpiration) {
+                                 Duration tokenCacheExpiration,
+                                 Optional<BackchannelLogoutConfiguration> backchannelLogout) {
+
+    public OidcConfiguration(URL userInfoUrl, IntrospectionEndpoint introspectionEndpoint, List<String> audiences,
+                             String userClaim, Duration tokenCacheExpiration) {
+        this(userInfoUrl, introspectionEndpoint, audiences, userClaim, tokenCacheExpiration, Optional.empty());
+    }
 }

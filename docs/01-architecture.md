@@ -58,9 +58,9 @@ Requests matching `GET /.proxy/allowed/urls` are handled by the proxy itself and
 
 ## Token cache and backchannel logout
 
-Resolved tokens are cached by their raw value. The cache entry stores the full `AuthenticatedRequest` (user, client ID, claims). Expiry is controlled by `oidc.token.cache.expiration`.
+Resolved tokens are cached by their raw value. The cache entry stores the full `AuthenticatedRequest` (user, client ID, claims). Expiry is controlled by `oidc.token.cache.expiration`, and never goes past the `exp` of the token. At most `oidc.max.concurrent.resolutions` tokens are validated at once: a flood of unknown tokens gets `503` instead of being relayed to the OIDC provider.
 
-When the OIDC provider terminates a session it may call `POST /backchannel-logout` on the proxy's admin port with a signed logout JWT. The proxy extracts the `sid` claim from the JWT payload and evicts all cache entries sharing that session ID.
+When the OIDC provider terminates a session it may call `POST /backchannel-logout` on the proxy's admin port with a signed logout JWT. The proxy verifies it against the keys of the provider when `oidc.jwks.url` and `oidc.issuer` are set, extracts the `sid` claim from the JWT payload and evicts all cache entries sharing that session ID.
 
 The session ID is also remembered as logged out for `oidc.token.cache.expiration`: a token of that session is refused with 401 during that time, even if the OIDC provider still reports it as active. This covers a token whose validation was in flight when the logout arrived.
 

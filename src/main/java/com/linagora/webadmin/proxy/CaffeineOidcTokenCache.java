@@ -13,9 +13,13 @@
 
 package com.linagora.webadmin.proxy;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.inject.Inject;
@@ -27,6 +31,7 @@ import com.github.benmanes.caffeine.cache.AsyncCacheLoader;
 import com.github.benmanes.caffeine.cache.AsyncLoadingCache;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.common.annotations.VisibleForTesting;
@@ -41,6 +46,7 @@ public class CaffeineOidcTokenCache implements OidcTokenCache {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CaffeineOidcTokenCache.class);
     private static final long LOGGED_OUT_SIDS_MAX_SIZE = 100_000;
+    private static final Duration RESOLUTION_TIMEOUT = Duration.ofSeconds(30);
 
     /**
      * The same token presented under two path prefixes is resolved against each prefix's provider and entries.
@@ -58,16 +64,24 @@ public class CaffeineOidcTokenCache implements OidcTokenCache {
     // indexed later (its resolution was in flight, or the removal listener unindexed a reloaded token) is caught here.
     private final Cache<String, Boolean> loggedOutSids;
     private final AtomicBoolean missingSidReported = new AtomicBoolean(false);
+    // Anyone can present a random token, and each costs the provider two calls: past this bound, the tokens unknown
+    // to the cache are refused rather than queued. The cached ones are not affected.
+    private final Semaphore resolutions;
 
     @Inject
     public CaffeineOidcTokenCache(OidcTokenResolver resolver, WebAdminProxyConfiguration configuration) {
-        this(resolver, configuration, Ticker.systemTicker(), ForkJoinPool.commonPool());
+        this(resolver, configuration, Ticker.systemTicker(), ForkJoinPool.commonPool(), Clock.systemUTC(), RESOLUTION_TIMEOUT);
     }
 
     @VisibleForTesting
-    CaffeineOidcTokenCache(OidcTokenResolver resolver, WebAdminProxyConfiguration configuration, Ticker ticker, Executor executor) {
-        AsyncCacheLoader<Key, AuthenticatedRequest> loader = (key, loadExecutor) ->
-            resolver.resolve(key.pathPrefix(), key.token())
+    CaffeineOidcTokenCache(OidcTokenResolver resolver, WebAdminProxyConfiguration configuration, Ticker ticker,
+                           Executor executor, Clock clock, Duration resolutionTimeout) {
+        resolutions = new Semaphore(configuration.maxConcurrentTokenResolutions());
+        AsyncCacheLoader<Key, AuthenticatedRequest> loader = (key, loadExecutor) -> {
+            if (!resolutions.tryAcquire()) {
+                return CompletableFuture.failedFuture(new TokenResolutionUnavailableException("Too many OIDC tokens are being resolved"));
+            }
+            return Mono.defer(() -> resolver.resolve(key.pathPrefix(), key.token()))
                 .doOnNext(auth -> {
                     auth.sessionId().ifPresentOrElse(
                         sid -> sidToTokens.put(sid, key),
@@ -75,12 +89,20 @@ public class CaffeineOidcTokenCache implements OidcTokenCache {
                     LOGGER.debug("Caching token info: user={}, clientId={}", auth.user(), auth.clientId());
                 })
                 .subscribeOn(Schedulers.fromExecutor(loadExecutor))
+                // A provider that hangs must not keep the permits
+                .timeout(resolutionTimeout, Mono.error(() -> {
+                    LOGGER.error("The OIDC provider did not check a token within {}", resolutionTimeout);
+                    return new TokenResolutionUnavailableException("The OIDC provider does not answer");
+                }))
+                .doFinally(signal -> resolutions.release())
                 .toFuture();
+        };
 
         cache = Caffeine.newBuilder()
             .ticker(ticker)
             .executor(executor)
-            .expireAfterWrite(configuration.tokenCacheExpiration())
+            .expireAfter(Expiry.<Key, AuthenticatedRequest>writing(
+                (key, auth) -> cacheLifetime(auth, configuration.tokenCacheExpiration(), clock)))
             .removalListener((Key key, AuthenticatedRequest auth, RemovalCause cause) -> {
                 if (cause.wasEvicted() && auth != null) {
                     auth.sessionId().ifPresent(sid -> sidToTokens.remove(sid, key));
@@ -94,6 +116,18 @@ public class CaffeineOidcTokenCache implements OidcTokenCache {
             .expireAfterWrite(configuration.tokenCacheExpiration())
             .maximumSize(LOGGED_OUT_SIDS_MAX_SIZE)
             .build();
+    }
+
+    /**
+     * A token is not cached past its own expiry. One the provider still reports as active although its {@code exp} is
+     * behind our clock (clock skew) is served, but not cached.
+     */
+    private static Duration cacheLifetime(AuthenticatedRequest auth, Duration configured, Clock clock) {
+        return auth.expiresAt()
+            .map(expiresAt -> Duration.between(clock.instant(), expiresAt))
+            .filter(remaining -> remaining.compareTo(configured) < 0)
+            .map(remaining -> remaining.isNegative() ? Duration.ZERO : remaining)
+            .orElse(configured);
     }
 
     private void reportMissingSid(AuthenticatedRequest auth) {

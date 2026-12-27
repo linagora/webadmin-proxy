@@ -51,12 +51,16 @@ Configuration is loaded from a single JSON file (`configuration.json`). Any valu
 | `oidc.userInfo.url` | yes, unless `oidc.providers` is set | OIDC userinfo endpoint URL. The `oidc.*` keys below define the provider named `default` |
 | `oidc.introspect.url` | yes, unless `oidc.providers` is set | OIDC token introspection endpoint URL |
 | `oidc.introspect.credentials` | no | Credentials sent with introspect requests (e.g. `Bearer <token>`) |
-| `oidc.providers` | no | Named OIDC providers, for an instance trusting several SSO. A map of name → object holding `oidc.userInfo.url`, `oidc.introspect.url`, `oidc.introspect.credentials`, `oidc.audience` and `oidc.claim.authenticated.user`. A client picks one with `oidc.provider`. See [Several SSO and backends](#several-sso-and-backends) |
+| `oidc.jwks.url` | no, recommended with the self-admin API | JWKS of the OIDC provider, checking the signature of the back-channel logout tokens. Set with `oidc.issuer`, for every provider or for none. Absent, logout tokens are accepted without verification and the proxy warns at startup. See [Self-admin API](#self-admin-api) |
+| `oidc.issuer` | with `oidc.jwks.url` | Issuer (`iss`) the logout tokens must carry, exactly as the provider writes it |
+| `oidc.providers` | no | Named OIDC providers, for an instance trusting several SSO. A map of name → object holding `oidc.userInfo.url`, `oidc.introspect.url`, `oidc.introspect.credentials`, `oidc.jwks.url`, `oidc.issuer`, `oidc.audience` and `oidc.claim.authenticated.user`. A client picks one with `oidc.provider`. See [Several SSO and backends](#several-sso-and-backends) |
 | `oidc.audience` | yes, unless `oidc.providers` is set | Expected audience(s). Accepts a single string or a JSON array (e.g. `["aud-a", "aud-b"]`). A token is accepted if its `aud` claim contains at least one of the configured values as a JSON string. Tokens matching none of the configured audiences are rejected with 401 |
 | `oidc.claim.authenticated.user` | yes, unless `oidc.providers` is set | Name of the userinfo claim used as the authenticated user identity (typically `email`). It must be a JSON string, otherwise the token is rejected with 401 |
-| `oidc.token.cache.expiration` | yes | How long resolved tokens are cached, for every provider. Format: `<n>s`, `<n>m`, etc. |
+| `oidc.token.cache.expiration` | yes | How long resolved tokens are cached, for every provider. Format: `<n>s`, `<n>m`, etc. A token whose introspection answer holds an earlier `exp` is only cached until then. A token revoked at the provider without a back-channel logout keeps working until its cache entry expires: keep it short |
+| `oidc.max.concurrent.resolutions` | no | How many tokens may be under validation at the provider at once, for every provider. Above it, a request whose token is not cached gets a `503` with `Retry-After`, without calling the provider. Default: `64` |
 | `request.body.max.size` | no | Largest request body accepted, held in memory once the caller is authorized; above it the proxy answers `413`. Format: `100M`, `1G`, etc. Default: `100M` |
-| `request.read.timeout` | no | Longest pause allowed between two reads of a request body. Default: `30s` |
+| `request.body.max.total.size` | no | Memory all the request bodies being forwarded may hold together; above it the proxy answers `503` with `Retry-After`. At least `request.body.max.size`. Default: half of the heap, or `request.body.max.size` when larger |
+| `request.read.timeout` | no | Longest pause allowed between two reads of a request body, and longest time a caller may take to read a part of its answer before the connection is closed. Default: `30s` |
 | `request.timeout` | no | Longest time allowed to receive a whole request. Does not cover the backend's response time. Default: `5m` |
 | `cors.allow.origin` | no | Allowed CORS origin(s). Accepts a single string or a JSON array. Use `"*"` to allow all origins, or list specific origins (e.g. `["https://app.example.com", "https://admin.example.com"]`). Absent = no CORS headers added. Preflight responses advertise `Content-Type, Authorization, Accept, I-KNOW-WHAT-I-M-DOING` as allowed request headers. Responses expose `X-Group, X-Insertion-Id` (`Access-Control-Expose-Headers`) so that browsers can read dead-letter event locations |
 | `self.webadmin.enabled` | no | `true` to start the self-admin HTTP server. Defaults to `false` |
@@ -142,7 +146,7 @@ Each rule is either a regular endpoint rule or an include directive:
 |-------|----------|-------------|
 | `endpoint` | yes | Endpoint pattern (see pattern syntax below) |
 | `verb` | no | List of HTTP verbs this rule applies to (e.g. `["GET", "PUT"]`). If omitted, the rule matches all verbs. A rule listing `GET` also matches `HEAD` (HEAD is GET without content, and the backend serves it with its GET route): denying `GET` also denies `HEAD` |
-| `denied` | no | `true` to explicitly deny matching requests with 403. Defaults to `false` |
+| `denied` | no | `true` to explicitly deny matching requests with 403. Defaults to `false`. Any value but the JSON booleans `true` and `false` (such as `"true"`) is a startup error |
 | `accept` | no | Media type sent to the backend as `Accept` for a request this rule allows, in place of the caller's. Grants a route serving several representations in that one only: James serves `GET /mailRepositories/{encodedPath}/mails/{mailKey}` as JSON or, with `Accept: message/rfc822`, as the raw message; `"accept": "application/json"` grants the former only. Must be a non-blank string; a startup error on a `denied` rule |
 
 The field is `verb`, singular. `verbs` is accepted as a deprecated alias and behaves identically; a
@@ -351,6 +355,12 @@ also denies every `POST /messages`, so that no later rule — of the baseline or
 reopens those platform-wide tasks. Rules placed before the baseline still win: do not grant
 `POST /messages` there to a tenant admin.
 
+Binding a team mailbox to a Twake Space (`PUT /domains/{domain}/team-mailboxes/{name}/space`) is denied
+as well: with a `deletedAt`, the call removes every member of the team mailbox and lets the next purge
+delete it, whatever the profile says of these two actions. Reading the space stays granted. Of the
+shipped profiles, only `linagora-mail-admin-profile.json` may bind; elsewhere, grant it before the
+baseline to whoever may delete a team mailbox.
+
 **Use as**: a starting point, combined with deny rules, entry-point reads, and a `domain` restriction.
 
 ### functional-admin-calendar-baseline.json
@@ -375,7 +385,8 @@ support profile. A copy without `sourceDomain` is refused by the backend; the do
 (`POST /domains/{domain}?action=deleteData`, which erases the data of every user of the domain) and
 creating or removing the domain itself (`PUT`/`DELETE /domains/{domain}`): the broad
 `/domains/{domain}` rule carries no verb, so leading denies withhold them from every profile including
-the baseline, the calendar support profile included; and, as with the mail baseline, every unscoped
+the baseline, the calendar support profile included; naming an administrator of the domain who belongs to
+another one (`PUT /domains/{domain}/admins/{user}`; removing such an administrator stays granted); and, as with the mail baseline, every unscoped
 endpoint.
 
 **Use as**: a starting point, same caveats as the mail baseline.
@@ -481,7 +492,7 @@ would be overwritten by — or diverge from — the IAM.
 | User aliases | `PUT`/`DELETE /address/aliases/{username}/sources/{alias}` |
 | Rename | `POST /users/{username}/rename/{newUsername}` |
 | Delegation | `PUT`/`DELETE /users/{username}/authorizedUsers/{delegated}`, `DELETE /users/{username}/authorizedUsers` |
-| Team mailboxes | `PUT`/`DELETE /domains/{domain}/team-mailboxes/{name}` and its `members/{member}` |
+| Team mailboxes | `PUT`/`DELETE /domains/{domain}/team-mailboxes/{name}` and its `members/{member}`, `PUT` on its `space` |
 | Mailing lists | `PUT`/`DELETE` on `/mailingLists/{address}` and its `members` and `owners` |
 
 Reads stay granted. Forwards, identities — ldap-rest names the default one after the directory, but
@@ -577,7 +588,7 @@ When `self.webadmin.enabled: true`, the following endpoints are available on `se
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/backchannel-logout` | `POST` | Receives an OIDC backchannel logout notification (`application/x-www-form-urlencoded` with `logout_token`). Extracts the `sid` claim and invalidates all matching cache entries |
+| `/backchannel-logout` | `POST` | Receives an OIDC backchannel logout notification (`application/x-www-form-urlencoded` with `logout_token`). Extracts the `sid` claim and invalidates all matching cache entries. With `oidc.jwks.url` and `oidc.issuer` set, the token must be a valid logout token of the provider: signature, issuer, audience (a configured `oidc.audience` or client id), `iat` within 10 minutes, logout event and no `nonce`, otherwise `400`; `503` when the keys cannot be read. Without them any token is accepted: whoever reaches this port can log a session out |
 | `/metrics` | `GET` | Prometheus text-format metrics |
 | `/healthcheck` | `GET` | Returns 200 when the server has fully started |
 | `/healthcheck/checks` | `GET` | Lists individual health checks |

@@ -84,5 +84,12 @@
       "DELETE"
     ],
     "endpoint": "/domains/{teamMailboxDomain}/team-mailboxes/{teamMailbox}/members/{member}"
+  },
+  {
+    "denied": true,
+    "verb": [
+      "PUT"
+    ],
+    "endpoint": "/domains/{teamMailboxDomain}/team-mailboxes/{teamMailbox}/space"
   }
 ]

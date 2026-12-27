@@ -15,12 +15,15 @@ package com.linagora.webadmin.proxy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
@@ -76,6 +79,8 @@ class WebAdminProxyConfigurationTest {
             assertThat(config.maxRequestBodySize()).isEqualTo(100L * 1024 * 1024);
             assertThat(config.requestReadTimeout()).isEqualTo(Duration.ofSeconds(30));
             assertThat(config.requestTimeout()).isEqualTo(Duration.ofMinutes(5));
+            assertThat(config.maxBufferedRequestBodies()).isGreaterThanOrEqualTo(config.maxRequestBodySize());
+            assertThat(config.maxConcurrentTokenResolutions()).isEqualTo(64);
         }
 
         @Test
@@ -85,11 +90,63 @@ class WebAdminProxyConfigurationTest {
                   "request.body.max.size": "2M",
                   "request.read.timeout": "10s",
                   "request.timeout": "2m",
+                  "request.body.max.total.size": "8M",
+                  "oidc.max.concurrent.resolutions": "5",
                 """);
             WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(json));
             assertThat(config.maxRequestBodySize()).isEqualTo(2L * 1024 * 1024);
             assertThat(config.requestReadTimeout()).isEqualTo(Duration.ofSeconds(10));
             assertThat(config.requestTimeout()).isEqualTo(Duration.ofMinutes(2));
+            assertThat(config.maxBufferedRequestBodies()).isEqualTo(8L * 1024 * 1024);
+            assertThat(config.maxConcurrentTokenResolutions()).isEqualTo(5);
+        }
+
+        @Test
+        void aTotalBodySizeBelowTheSizeOfOneBodyShouldBeRejected() throws Exception {
+            File config = writeConfig(MINIMAL.replaceFirst("\\{", """
+                {
+                  "request.body.max.size": "2M",
+                  "request.body.max.total.size": "1M",
+                """));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("request.body.max.total.size");
+        }
+
+        @Test
+        void logoutTokensShouldNotBeVerifiedByDefault() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(MINIMAL));
+            assertThat(config.oidcConfiguration().backchannelLogout()).isEmpty();
+        }
+
+        @Test
+        void shouldParseTheKeysAndIssuerOfTheLogoutTokens() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(MINIMAL.replaceFirst("\\{", """
+                {
+                  "oidc.jwks.url": "http://sso/jwks",
+                  "oidc.issuer": "http://sso",
+                """)));
+            assertThat(config.oidcConfiguration().backchannelLogout())
+                .contains(new BackchannelLogoutConfiguration(URI.create("http://sso/jwks").toURL(), "http://sso"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"\"\"", "\" \"", "null", "12"})
+        void aBlankIssuerShouldBeRejected(String issuer) throws Exception {
+            File config = writeConfig(MINIMAL.replaceFirst("\\{",
+                "{\"oidc.jwks.url\": \"http://sso/jwks\", \"oidc.issuer\": " + issuer + ","));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("oidc.issuer must be a non-blank string");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"\"oidc.jwks.url\": \"http://sso/jwks\"", "\"oidc.issuer\": \"http://sso\""})
+        void keysWithoutIssuerAndIssuerWithoutKeysShouldBeRejected(String key) throws Exception {
+            File config = writeConfig(MINIMAL.replaceFirst("\\{", "{" + key + ","));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("is missing oidc.");
         }
 
         @Test
@@ -546,6 +603,40 @@ class WebAdminProxyConfigurationTest {
                 .hasMessageContaining("a deny rule cannot carry it");
         }
 
+        @ParameterizedTest
+        @ValueSource(strings = {"\"yes\"", "\"true\"", "1", "null", "{}", "[true]"})
+        void nonBooleanDeniedShouldBeRejected(String denied) throws Exception {
+            File config = writeConfig(withRule("{ \"denied\": " + denied + ", \"endpoint\": \"/registeredUsers\" }"));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'denied' must be true or false");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"[\"/users\"]", "12", "null", "\"\"", "\"users\""})
+        void endpointThatIsNotAPathShouldBeRejected(String endpoint) throws Exception {
+            File config = writeConfig(withRule("{ \"denied\": true, \"endpoint\": " + endpoint + " }"));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'endpoint' must be a string starting with '/'");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"\"DELET\"", "\"\"", "\"*\"", "12", "null", "[\"DELETE\"]"})
+        void unknownVerbShouldBeRejected(String verb) throws Exception {
+            File config = writeConfig(withRule("{ \"denied\": true, \"verb\": [" + verb + "], \"endpoint\": \"/users\" }"));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("is not one of the verbs");
+        }
+
+        @Test
+        void lowerCaseVerbShouldBeAccepted() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(withRule("""
+                { "verb": ["delete"], "endpoint": "/users" }""")));
+            assertThat(config.clientsForId("my-client").get(0).allowedUrls().get(0).matches("DELETE", "/users")).isTrue();
+        }
+
         @Test
         void verbAndVerbsAliasTogetherShouldBeRejected() throws Exception {
             File config = writeConfig(withRule("""
@@ -860,7 +951,7 @@ class WebAdminProxyConfigurationTest {
                 """;
             WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(json));
             var urls = config.clientsForId("my-client").get(0).allowedUrls();
-            assertThat(urls).hasSize(26);
+            assertThat(urls).hasSize(28);
             assertThat(urls.stream().map(u -> u.endpointPattern()))
                 .contains("/domains/{domain}", "/calendars/%@{domain}", "/tasks/{domain}/*",
                     "/mailingLists/%@lists.{domain}", "/mailingLists/%@lists.{domain}/members/*",
@@ -892,7 +983,7 @@ class WebAdminProxyConfigurationTest {
                 """;
             WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(json));
             var urls = config.clientsForId("my-client").get(0).allowedUrls();
-            assertThat(urls).hasSize(39);
+            assertThat(urls).hasSize(40);
             assertThat(urls.stream().map(u -> u.endpointPattern()))
                 .contains("/domains/{domain}", "/users/%@{domain}", "/tasks/{domain}/*");
         }
@@ -1034,6 +1125,15 @@ class WebAdminProxyConfigurationTest {
         }
 
         @Test
+        void keysOfTheLogoutTokensOnSomeProvidersOnlyShouldBeRejected() throws Exception {
+            File config = writeConfig(TWO_PROVIDERS.replace("\"oidc.audience\": \"admin\",",
+                "\"oidc.audience\": \"admin\", \"oidc.jwks.url\": \"http://platform/jwks\", \"oidc.issuer\": \"http://platform\","));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("for every OIDC provider or for none");
+        }
+
+        @Test
         void pathPrefixShouldMatchWholeSegmentsOnly() throws Exception {
             WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(TWO_PROVIDERS));
 
@@ -1159,9 +1259,48 @@ class WebAdminProxyConfigurationTest {
             }
         }
 
+        /**
+         * Binding a team mailbox to a closed space removes its members, then lets the next purge delete it.
+         */
+        @ParameterizedTest
+        @MethodSource("predefinedProfileNames")
+        void mailProfilesShouldNotLetBindATeamMailboxToASpace(String filename) throws Exception {
+            assumeThat(filename).doesNotContain("calendar");
+            // The platform operator binds team mailboxes to spaces
+            assumeThat(filename).isNotEqualTo("linagora-mail-admin-profile.json");
+
+            assertThat(isAllowed(filename, "PUT", "/domains/example.com/team-mailboxes/sales/space")).isFalse();
+        }
+
+        @Test
+        void mailBaselineShouldStillLetReadTheSpaceOfATeamMailbox() throws Exception {
+            assertThat(isAllowed("functional-admin-mail-baseline.json", "GET", "/domains/example.com/team-mailboxes/sales/space")).isTrue();
+        }
+
+        @Test
+        void calendarBaselineShouldOnlyLetAddDomainAdminsOfTheDomain() throws Exception {
+            String baseline = "functional-admin-calendar-baseline.json";
+
+            assertThat(isAllowed(baseline, "PUT", "/domains/example.com/admins/bob@example.com")).isTrue();
+            assertThat(isAllowed(baseline, "PUT", "/domains/example.com/admins/eve@other.com")).isFalse();
+            assertThat(isAllowed(baseline, "DELETE", "/domains/example.com/admins/eve@other.com")).isTrue();
+        }
+
+        private boolean isAllowed(String profile, String verb, String target) throws Exception {
+            return load(profile).stream()
+                .filter(rule -> rule.matches(verb, target))
+                .findFirst()
+                .map(rule -> !rule.isDenied())
+                .orElse(false);
+        }
+
         @ParameterizedTest
         @MethodSource("predefinedProfileNames")
         void shouldParseWithoutError(String filename) throws Exception {
+            assertThat(load(filename)).isNotEmpty();
+        }
+
+        private List<AllowedUrl> load(String filename) throws Exception {
             String json = """
                 {
                   "port": "8001",
@@ -1183,8 +1322,7 @@ class WebAdminProxyConfigurationTest {
                   ]
                 }
                 """.formatted(filename);
-            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(json));
-            assertThat(config.clientsForId("my-client").get(0).allowedUrls()).isNotEmpty();
+            return WebAdminProxyConfiguration.from(writeConfig(json)).clientsForId("my-client").get(0).allowedUrls();
         }
     }
 }

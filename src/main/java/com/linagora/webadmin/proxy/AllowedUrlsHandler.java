@@ -49,6 +49,7 @@ public class AllowedUrlsHandler {
                 LOGGER.info("Access forbidden for allowed URLs endpoint", e);
                 return response.status(403).send().then();
             })
+            .onErrorResume(TokenResolutionUnavailableException.class, e -> WebAdminProxy.serviceUnavailable(response))
             .onErrorResume(OidcAuthenticationException.class, e -> {
                 LOGGER.info("Authentication rejected for allowed URLs endpoint", e);
                 return response.status(401).send().then();
