@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The support profiles now refuse the per-user mailbox triage (`POST /users/{user}/mailboxes/{mailbox}/messages?action=triage`), which fell through to the baseline's `/users/%@{domain}/*` grant: it runs a caller-supplied rule as the target user and moves the matching messages into any folder that user may write, so a support agent could move a user's mail into a folder of their own shared with that user (#84, #87)
 - The `linagora-mail-functional-support.json` profile now refuses writes (`POST`/`PUT`/`PATCH`/`DELETE`) on the domain signature templates (`/domains/{domain}/signature-templates`, including `?action=apply`, which overwrites each user's main signature) and on the domain contacts (`/domains/{domain}/contacts`), which the baseline's `/domains/{domain}/*` grant let a tenant support agent perform (#85, #86)
 - The calendar baseline (`functional-admin-calendar-baseline.json`) now withholds, from every profile including it, the domain-wide data wipe (`POST /domains/{domain}?action=deleteData`) and the creation and removal of the domain (`PUT`/`DELETE /domains/{domain}`), which its verb-less `/domains/{domain}` grant let through: a Twake Calendar tenant administrator could erase the data of every user of their domain or remove the domain, and `linagora-calendar-support-profile.json` let a support agent remove any domain (#90)
+- The support and admin profiles now refuse the mailboxes restore, which they no longer let through to the backend
 
 ### Kept from before
 
