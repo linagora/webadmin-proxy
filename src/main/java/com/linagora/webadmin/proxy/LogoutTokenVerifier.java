@@ -177,7 +177,7 @@ public class LogoutTokenVerifier {
      * refuses the unsigned tokens.
      */
     private static JwtParser parser(BackchannelLogoutConfiguration configuration, Clock clock) {
-        PublicKeyProvider keys = new CachedJwksKeys(configuration.jwksUrl(), clock);
+        PublicKeyProvider keys = new CachedJwksKeys(configuration.jwksUrl(), configuration.jwksCache(), clock);
         return Jwts.parser()
             .keyLocator(header -> locateKey(keys, header))
             .requireIssuer(configuration.issuer())

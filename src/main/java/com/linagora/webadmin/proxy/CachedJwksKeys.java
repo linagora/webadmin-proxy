@@ -15,7 +15,6 @@ package com.linagora.webadmin.proxy;
 import java.net.URL;
 import java.security.PublicKey;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -31,37 +30,31 @@ import com.auth0.jwk.InvalidPublicKeyException;
 import com.auth0.jwk.Jwk;
 import com.auth0.jwk.JwkException;
 import com.auth0.jwk.UrlJwkProvider;
-import com.google.common.annotations.VisibleForTesting;
 
 /**
- * The keys an OIDC provider publishes on its JWKS endpoint, fetched with timeouts, kept for {@link #MAX_AGE} and fetched
- * again at most once per {@link #MIN_REFRESH_INTERVAL}, whatever the requests ask for: an unknown {@code kid} costs at
+ * The keys an OIDC provider publishes on its JWKS endpoint, fetched with a timeout, kept for
+ * {@link JwksCacheConfiguration#maxAge()} and fetched again at most once per
+ * {@link JwksCacheConfiguration#minRefreshInterval()}, whatever the requests ask for: an unknown {@code kid} costs at
  * most one fetch per interval, and an unavailable endpoint neither blocks the threads nor receives every request.
  */
 class CachedJwksKeys implements PublicKeyProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CachedJwksKeys.class);
 
-    static final Duration MAX_AGE = Duration.ofHours(1);
-    static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(30);
-    static final Duration TIMEOUT = Duration.ofSeconds(5);
-
     private record Fetched(List<PublicKey> all, Map<String, PublicKey> byKeyId) {
     }
 
     private final UrlJwkProvider endpoint;
+    private final JwksCacheConfiguration configuration;
     private final Clock clock;
     private Optional<Fetched> keys = Optional.empty();
     private Optional<Instant> lastAttempt = Optional.empty();
     private Optional<Instant> lastSuccess = Optional.empty();
 
-    CachedJwksKeys(URL jwksUrl, Clock clock) {
-        this(jwksUrl, clock, TIMEOUT);
-    }
-
-    @VisibleForTesting
-    CachedJwksKeys(URL jwksUrl, Clock clock, Duration timeout) {
-        this.endpoint = new UrlJwkProvider(jwksUrl, Math.toIntExact(timeout.toMillis()), Math.toIntExact(timeout.toMillis()));
+    CachedJwksKeys(URL jwksUrl, JwksCacheConfiguration configuration, Clock clock) {
+        int timeoutMillis = Math.toIntExact(configuration.timeout().toMillis());
+        this.endpoint = new UrlJwkProvider(jwksUrl, timeoutMillis, timeoutMillis);
+        this.configuration = configuration;
         this.clock = clock;
     }
 
@@ -86,12 +79,12 @@ class CachedJwksKeys implements PublicKeyProvider {
     }
 
     private boolean isExpired() {
-        return lastSuccess.map(instant -> !clock.instant().isBefore(instant.plus(MAX_AGE))).orElse(true);
+        return lastSuccess.map(instant -> !clock.instant().isBefore(instant.plus(configuration.maxAge()))).orElse(true);
     }
 
     private void refreshIfAllowed() {
         Instant now = clock.instant();
-        if (lastAttempt.map(instant -> now.isBefore(instant.plus(MIN_REFRESH_INTERVAL))).orElse(false)) {
+        if (lastAttempt.map(instant -> now.isBefore(instant.plus(configuration.minRefreshInterval()))).orElse(false)) {
             return;
         }
         lastAttempt = Optional.of(now);

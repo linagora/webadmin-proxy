@@ -241,7 +241,7 @@ class LogoutTokenVerifierTest {
         try {
             slow.when(request().withPath("/jwks")).respond(response().withBody(jwks()).withDelay(Delay.seconds(30)));
             CachedJwksKeys keys = new CachedJwksKeys(URI.create("http://localhost:" + slow.getLocalPort() + "/jwks").toURL(),
-                Clock.systemUTC(), Duration.ofMillis(500));
+                JwksCacheConfiguration.DEFAULT.withTimeout(Duration.ofMillis(500)), Clock.systemUTC());
 
             long start = System.nanoTime();
             assertThatThrownBy(() -> keys.get(KEY_ID)).isInstanceOf(MissingOrInvalidKeyException.class);
