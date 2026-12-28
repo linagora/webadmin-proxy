@@ -17,5 +17,9 @@ import java.net.URL;
 /**
  * What a back-channel logout token of an OIDC provider is verified against.
  */
-public record BackchannelLogoutConfiguration(URL jwksUrl, String issuer) {
+public record BackchannelLogoutConfiguration(URL jwksUrl, String issuer, JwksCacheConfiguration jwksCache) {
+
+    public BackchannelLogoutConfiguration(URL jwksUrl, String issuer) {
+        this(jwksUrl, issuer, JwksCacheConfiguration.DEFAULT);
+    }
 }

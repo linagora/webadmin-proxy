@@ -12,9 +12,11 @@
  ********************************************************************/
 package com.linagora.webadmin.proxy;
 
+import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -25,10 +27,11 @@ import java.util.stream.Stream;
 
 import jakarta.inject.Inject;
 
-import org.apache.james.jwt.JwksPublicKeyProvider;
 import org.apache.james.jwt.MissingOrInvalidKeyException;
 import org.apache.james.jwt.PublicKeyProvider;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 
 import io.jsonwebtoken.Claims;
@@ -49,7 +52,9 @@ public class LogoutTokenVerifier {
     private static final Duration CLOCK_SKEW = Duration.ofMinutes(1);
     private static final Duration MAX_AGE = Duration.ofMinutes(10);
 
-    private record Provider(JwtParser parser, Set<String> audiences) {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private record Provider(String issuer, JwtParser parser, Set<String> audiences) {
     }
 
     private final List<Provider> providers;
@@ -65,7 +70,7 @@ public class LogoutTokenVerifier {
         this.clock = clock;
         this.providers = configuration.oidcProviders().entrySet().stream()
             .flatMap(provider -> provider.getValue().backchannelLogout().stream()
-                .map(logout -> new Provider(parser(logout, clock), audiences(configuration, provider.getKey()))))
+                .map(logout -> new Provider(logout.issuer(), parser(logout, clock), audiences(configuration, provider.getKey()))))
             .toList();
     }
 
@@ -82,7 +87,7 @@ public class LogoutTokenVerifier {
      */
     public Claims verify(String logoutToken) {
         Optional<MissingOrInvalidKeyException> unavailableKeys = Optional.empty();
-        for (Provider provider : providers) {
+        for (Provider provider : claimedIssuers(logoutToken)) {
             try {
                 Optional<Claims> claims = verify(provider, logoutToken);
                 if (claims.isPresent()) {
@@ -96,6 +101,36 @@ public class LogoutTokenVerifier {
             throw unavailableKeys.get();
         }
         throw new IllegalArgumentException("the token is not a valid logout token of a configured provider");
+    }
+
+    /**
+     * Only the providers the token claims to come from are asked for their keys: a token naming no configured issuer
+     * is refused without any request to a provider.
+     */
+    private List<Provider> claimedIssuers(String logoutToken) {
+        Optional<String> issuer = unverifiedIssuer(logoutToken);
+        return providers.stream()
+            .filter(provider -> issuer.equals(Optional.of(provider.issuer())))
+            .toList();
+    }
+
+    /**
+     * Read before any verification, only to select the provider whose keys verify the token.
+     */
+    private static Optional<String> unverifiedIssuer(String logoutToken) {
+        String[] parts = logoutToken.split("\\.", -1);
+        if (parts.length != 3) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode payload = MAPPER.readTree(new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8));
+            return Optional.ofNullable(payload)
+                .map(node -> node.get("iss"))
+                .filter(JsonNode::isTextual)
+                .map(JsonNode::asText);
+        } catch (Exception e) {
+            return Optional.empty();
+        }
     }
 
     private Optional<Claims> verify(Provider provider, String logoutToken) {
@@ -142,7 +177,7 @@ public class LogoutTokenVerifier {
      * refuses the unsigned tokens.
      */
     private static JwtParser parser(BackchannelLogoutConfiguration configuration, Clock clock) {
-        PublicKeyProvider keys = JwksPublicKeyProvider.of(configuration.jwksUrl());
+        PublicKeyProvider keys = new CachedJwksKeys(configuration.jwksUrl(), configuration.jwksCache(), clock);
         return Jwts.parser()
             .keyLocator(header -> locateKey(keys, header))
             .requireIssuer(configuration.issuer())

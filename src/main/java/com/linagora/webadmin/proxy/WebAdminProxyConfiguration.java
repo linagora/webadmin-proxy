@@ -61,7 +61,10 @@ public record WebAdminProxyConfiguration(int port,
     static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofMinutes(5);
 
     private static final List<String> OIDC_PROVIDER_KEYS = List.of("oidc.userInfo.url", "oidc.introspect.url",
-        "oidc.introspect.credentials", "oidc.audience", "oidc.claim.authenticated.user", "oidc.jwks.url", "oidc.issuer");
+        "oidc.introspect.credentials", "oidc.audience", "oidc.claim.authenticated.user", "oidc.jwks.url", "oidc.issuer",
+        "oidc.jwks.cache.max.age", "oidc.jwks.refresh.min.interval", "oidc.jwks.timeout");
+    private static final List<String> BACKCHANNEL_LOGOUT_KEYS = List.of("oidc.jwks.url", "oidc.issuer",
+        "oidc.jwks.cache.max.age", "oidc.jwks.refresh.min.interval", "oidc.jwks.timeout");
     private static final Set<String> HTTP_METHODS = Set.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE");
     private static final Pattern PATH_PREFIX_PATTERN = Pattern.compile("(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+");
 
@@ -358,12 +361,26 @@ public record WebAdminProxyConfiguration(int port,
     }
 
     private static Optional<BackchannelLogoutConfiguration> parseBackchannelLogout(String name, JsonNode node) throws IOException {
-        if (!node.has("oidc.jwks.url") && !node.has("oidc.issuer")) {
+        if (BACKCHANNEL_LOGOUT_KEYS.stream().noneMatch(node::has)) {
             return Optional.empty();
         }
         return Optional.of(new BackchannelLogoutConfiguration(
             URI.create(requiredText(name, node, "oidc.jwks.url")).toURL(),
-            requiredText(name, node, "oidc.issuer")));
+            requiredText(name, node, "oidc.issuer"),
+            parseJwksCache(node)));
+    }
+
+    private static JwksCacheConfiguration parseJwksCache(JsonNode node) {
+        JwksCacheConfiguration defaults = JwksCacheConfiguration.DEFAULT;
+        return new JwksCacheConfiguration(
+            optionalDuration(node, "oidc.jwks.cache.max.age").orElse(defaults.maxAge()),
+            optionalDuration(node, "oidc.jwks.refresh.min.interval").orElse(defaults.minRefreshInterval()),
+            optionalDuration(node, "oidc.jwks.timeout").orElse(defaults.timeout()));
+    }
+
+    private static Optional<Duration> optionalDuration(JsonNode node, String key) {
+        return Optional.ofNullable(node.get(key))
+            .map(value -> DurationParser.parse(resolve(value.asText()), ChronoUnit.SECONDS));
     }
 
     /**

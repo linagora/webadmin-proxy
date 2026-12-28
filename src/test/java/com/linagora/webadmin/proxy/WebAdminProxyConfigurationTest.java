@@ -130,6 +130,55 @@ class WebAdminProxyConfigurationTest {
                 .contains(new BackchannelLogoutConfiguration(URI.create("http://sso/jwks").toURL(), "http://sso"));
         }
 
+        @Test
+        void theKeysShouldBeCachedWithDefaults() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(MINIMAL.replaceFirst("\\{", """
+                {
+                  "oidc.jwks.url": "http://sso/jwks",
+                  "oidc.issuer": "http://sso",
+                """)));
+            assertThat(config.oidcConfiguration().backchannelLogout())
+                .map(BackchannelLogoutConfiguration::jwksCache)
+                .contains(new JwksCacheConfiguration(Duration.ofHours(1), Duration.ofSeconds(30), Duration.ofSeconds(5)));
+        }
+
+        @Test
+        void shouldParseTheCacheOfTheKeys() throws Exception {
+            WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(MINIMAL.replaceFirst("\\{", """
+                {
+                  "oidc.jwks.url": "http://sso/jwks",
+                  "oidc.issuer": "http://sso",
+                  "oidc.jwks.cache.max.age": "10m",
+                  "oidc.jwks.refresh.min.interval": "1m",
+                  "oidc.jwks.timeout": "2s",
+                """)));
+            assertThat(config.oidcConfiguration().backchannelLogout())
+                .map(BackchannelLogoutConfiguration::jwksCache)
+                .contains(new JwksCacheConfiguration(Duration.ofMinutes(10), Duration.ofMinutes(1), Duration.ofSeconds(2)));
+        }
+
+        @Test
+        void aCacheOfTheKeysWithoutKeysShouldBeRejected() throws Exception {
+            File config = writeConfig(MINIMAL.replaceFirst("\\{", "{\"oidc.jwks.timeout\": \"2s\","));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("is missing oidc.jwks.url");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+            "\"oidc.jwks.cache.max.age\": \"0s\"",
+            "\"oidc.jwks.refresh.min.interval\": \"0s\"",
+            "\"oidc.jwks.timeout\": \"0s\"",
+            "\"oidc.jwks.cache.max.age\": \"10s\""})
+        void anInvalidCacheOfTheKeysShouldBeRejected(String entry) throws Exception {
+            File config = writeConfig(MINIMAL.replaceFirst("\\{",
+                "{\"oidc.jwks.url\": \"http://sso/jwks\", \"oidc.issuer\": \"http://sso\", " + entry + ","));
+            assertThatThrownBy(() -> WebAdminProxyConfiguration.from(config))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("oidc.jwks.");
+        }
+
         @ParameterizedTest
         @ValueSource(strings = {"\"\"", "\" \"", "null", "12"})
         void aBlankIssuerShouldBeRejected(String issuer) throws Exception {
