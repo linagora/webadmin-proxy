@@ -40,7 +40,7 @@ public record JwksCacheConfiguration(Duration maxAge, Duration minRefreshInterva
     }
 
     private static void requirePositive(Duration duration, String key) {
-        if (duration == null || duration.isZero() || duration.isNegative()) {
+        if (duration == null || !duration.isPositive()) {
             throw new IllegalArgumentException(key + " must be a positive duration");
         }
     }
