@@ -19,12 +19,14 @@ import static org.mockserver.model.HttpResponse.response;
 
 import java.net.URI;
 import java.security.KeyPair;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import org.apache.james.jwt.MissingOrInvalidKeyException;
 import org.junit.jupiter.api.AfterAll;
@@ -32,6 +34,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockserver.integration.ClientAndServer;
+import org.mockserver.model.ClearType;
+import org.mockserver.model.Delay;
+import org.mockserver.verify.VerificationTimes;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -91,6 +96,7 @@ class LogoutTokenVerifierTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        provider.clear(request().withPath("/jwks"), ClearType.LOG);
         testee = new LogoutTokenVerifier(configuration(provider.getLocalPort()));
     }
 
@@ -200,6 +206,60 @@ class LogoutTokenVerifierTest {
         try {
             LogoutTokenVerifier verifier = new LogoutTokenVerifier(configuration(broken.getLocalPort()));
             assertThatThrownBy(() -> verifier.verify(signed(logoutToken()))).isInstanceOf(MissingOrInvalidKeyException.class);
+        } finally {
+            broken.stop();
+        }
+    }
+
+    @Test
+    void shouldFetchTheKeysOnceForSeveralTokens() {
+        IntStream.range(0, 5).forEach(i -> testee.verify(signed(logoutToken())));
+
+        provider.verify(request().withPath("/jwks"), VerificationTimes.once());
+    }
+
+    @Test
+    void unknownKeyIdsShouldNotFetchTheKeysAtEachRequest() {
+        testee.verify(signed(logoutToken()));
+        IntStream.range(0, 5).forEach(i -> assertRefused(signed(logoutToken().header().keyId("forged-" + i).and())));
+
+        provider.verify(request().withPath("/jwks"), VerificationTimes.atMost(2));
+    }
+
+    @Test
+    void aTokenOfAnotherIssuerShouldNotFetchTheKeys() {
+        assertRefused(signed(logoutToken().issuer("https://evil.example.com")));
+        assertRefused("not-a-jwt");
+        assertRefused("a.b.c");
+
+        provider.verify(request().withPath("/jwks"), VerificationTimes.never());
+    }
+
+    @Test
+    void aSlowKeyEndpointShouldFailWithinTheTimeout() throws Exception {
+        ClientAndServer slow = ClientAndServer.startClientAndServer(0);
+        try {
+            slow.when(request().withPath("/jwks")).respond(response().withBody(jwks()).withDelay(Delay.seconds(30)));
+            CachedJwksKeys keys = new CachedJwksKeys(URI.create("http://localhost:" + slow.getLocalPort() + "/jwks").toURL(),
+                Clock.systemUTC(), Duration.ofMillis(500));
+
+            long start = System.nanoTime();
+            assertThatThrownBy(() -> keys.get(KEY_ID)).isInstanceOf(MissingOrInvalidKeyException.class);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+        } finally {
+            slow.stop();
+        }
+    }
+
+    @Test
+    void anUnavailableKeyEndpointShouldNotBeAskedAtEachRequest() throws Exception {
+        ClientAndServer broken = ClientAndServer.startClientAndServer(0);
+        try {
+            LogoutTokenVerifier verifier = new LogoutTokenVerifier(configuration(broken.getLocalPort()));
+            IntStream.range(0, 5).forEach(i -> assertThatThrownBy(() -> verifier.verify(signed(logoutToken())))
+                .isInstanceOf(MissingOrInvalidKeyException.class));
+
+            broken.verify(request().withPath("/jwks"), VerificationTimes.once());
         } finally {
             broken.stop();
         }
