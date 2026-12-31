@@ -1000,7 +1000,7 @@ class WebAdminProxyConfigurationTest {
                 """;
             WebAdminProxyConfiguration config = WebAdminProxyConfiguration.from(writeConfig(json));
             var urls = config.clientsForId("my-client").get(0).allowedUrls();
-            assertThat(urls).hasSize(28);
+            assertThat(urls).hasSize(29);
             assertThat(urls.stream().map(u -> u.endpointPattern()))
                 .contains("/domains/{domain}", "/calendars/%@{domain}", "/tasks/{domain}/*",
                     "/mailingLists/%@lists.{domain}", "/mailingLists/%@lists.{domain}/members/*",
@@ -1333,6 +1333,14 @@ class WebAdminProxyConfigurationTest {
             assertThat(isAllowed(baseline, "PUT", "/domains/example.com/admins/bob@example.com")).isTrue();
             assertThat(isAllowed(baseline, "PUT", "/domains/example.com/admins/eve@other.com")).isFalse();
             assertThat(isAllowed(baseline, "DELETE", "/domains/example.com/admins/eve@other.com")).isTrue();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"functional-admin-calendar-baseline.json", "linagora-calendar-support-profile.json"})
+        void calendarBaselineShouldNotLetWriteDomainAliases(String profile) throws Exception {
+            assertThat(isAllowed(profile, "PUT", "/domains/example.com/aliases/other.com")).isFalse();
+            assertThat(isAllowed(profile, "DELETE", "/domains/example.com/aliases/other.com")).isFalse();
+            assertThat(isAllowed(profile, "GET", "/domains/example.com/aliases")).isTrue();
         }
 
         private boolean isAllowed(String profile, String verb, String target) throws Exception {

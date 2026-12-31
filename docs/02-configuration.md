@@ -389,7 +389,9 @@ support profile. A copy without `sourceDomain` is refused by the backend; the do
 creating or removing the domain itself (`PUT`/`DELETE /domains/{domain}`): the broad
 `/domains/{domain}` rule carries no verb, so leading denies withhold them from every profile including
 the baseline, the calendar support profile included; naming an administrator of the domain who belongs to
-another one (`PUT /domains/{domain}/admins/{user}`; removing such an administrator stays granted); and, as with the mail baseline, every unscoped
+another one (`PUT /domains/{domain}/admins/{user}`; removing such an administrator stays granted); writing a
+domain alias (`PUT`/`DELETE /domains/{domain}/aliases/{source}`), whose answer tells whether the source domain,
+possibly of another tenant, is hosted, and which Twake Calendar does not use; and, as with the mail baseline, every unscoped
 endpoint.
 
 **Use as**: a starting point, same caveats as the mail baseline.

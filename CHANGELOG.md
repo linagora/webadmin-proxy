@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The support and admin profiles now refuse the mailboxes restore, which they no longer let through to the backend
 - The mail baseline and `ldap-rest-managed-denials.json`, hence every shipped mail profile but `linagora-mail-admin-profile.json`, now refuse binding a team mailbox to a Twake Space (`PUT /domains/{domain}/team-mailboxes/{name}/space`): with a `deletedAt`, it removes the members of the team mailbox and lets the next purge delete it. Grant it before the baseline where it is needed
 - The calendar baseline only lets name administrators of a domain among its own users. Removing one of another domain stays allowed
+- The calendar baseline now refuses writing domain aliases (`PUT`/`DELETE /domains/{domain}/aliases/{source}`), as the mail baseline does: the answer told a tenant administrator whether another domain is hosted on the platform. Twake Calendar does not use these aliases
 - A cached token no longer outlives its `exp`
 - A bearer token that cannot be one (RFC 6750) is refused without calling the OIDC provider
 
