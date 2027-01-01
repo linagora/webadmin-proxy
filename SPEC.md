@@ -484,9 +484,9 @@ Both endpoints require a valid Bearer token and apply the same `authorized.users
 
 #### Domain resolution logic for `myDomain`
 
-1. If the `domain` claim is present in userinfo, use its value directly.
+1. If the `domain` claim is present in userinfo as a non-blank JSON string, use its value directly. A blank or non-string claim is ignored.
 2. Otherwise, extract the domain part of the email claim (everything after `@`).
-3. If neither is available (no `domain` claim and user identity is not an email address), return 403.
+3. If neither is available (no usable `domain` claim and user identity is not an email address), return 403.
 
 #### Goal
 
