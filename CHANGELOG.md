@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Fixed
 
+- `/.proxy/myDomain` ignores a blank `domain` userinfo claim and falls back to the email domain, as it does for a non-string claim: it answered `200 {"domain":""}` (#99)
 - A back-channel logout also drops a token whose validation was in flight, and a token reloaded after its cache entry expired: such a token was left cached, unknown to its session, until `oidc.token.cache.expiration`. A token of a logged-out session is now refused with 401 for `oidc.token.cache.expiration` after the logout, even if the OIDC provider still reports it as active (#75)
 
 ### Security

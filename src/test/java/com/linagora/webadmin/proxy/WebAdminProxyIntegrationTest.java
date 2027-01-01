@@ -3779,6 +3779,22 @@ class WebAdminProxyIntegrationTest {
                 .body("domain", org.hamcrest.Matchers.equalTo("example.com"));
         }
 
+        @ParameterizedTest
+        @ValueSource(strings = {"", " "})
+        void myDomainShouldIgnoreBlankDomainClaim(String domain) throws Exception {
+            MockServerClient oidcMock = new MockServerClient("localhost", oidcMockServer.getLocalPort());
+            proxyServer = startProxyWithOidc(oidcMock, ",\"domain\":\"" + domain + "\"");
+
+            given()
+                .port(proxyServer.getPort())
+                .header("Authorization", "Bearer " + VALID_TOKEN)
+            .when()
+                .get("/.proxy/myDomain")
+            .then()
+                .statusCode(200)
+                .body("domain", org.hamcrest.Matchers.equalTo("example.com"));
+        }
+
         @Test
         void myDomainShouldFallbackToEmailDomainWhenNoDomainClaim() throws Exception {
             MockServerClient oidcMock = new MockServerClient("localhost", oidcMockServer.getLocalPort());

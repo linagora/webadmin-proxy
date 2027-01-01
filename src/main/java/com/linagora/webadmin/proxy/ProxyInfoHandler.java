@@ -70,9 +70,10 @@ public class ProxyInfoHandler {
 
     private String resolveDomain(AuthenticatedRequest auth) {
         return auth.userInfo().claim("domain")
+            .filter(domain -> !domain.isBlank())
             .or(() -> EmailDomain.of(auth.user()))
             .orElseThrow(() -> new AccessForbiddenException(
-                "Cannot determine domain: no 'domain' claim and user '" + auth.user() + "' is not an email address"));
+                "Cannot determine domain: no non-blank 'domain' claim and user '" + auth.user() + "' is not an email address"));
     }
 
     private interface NodePopulator {

@@ -606,4 +606,4 @@ Available on the main proxy port, authenticated via OIDC. All endpoints require 
 |----------|--------|-------------|
 | `/.proxy/allowed/urls` | `GET` | Returns the `allowed.urls` list for the caller's client as JSON. Returns 204 if not configured. Intended for frontends that adapt their UI based on permission level |
 | `/.proxy/whoami` | `GET` | Returns the authenticated user identity: `{"email":"user@example.com"}` |
-| `/.proxy/myDomain` | `GET` | Returns the caller's domain: `{"domain":"example.com"}`. Resolved from the `domain` claim in userinfo if it is a JSON string, otherwise extracted from the domain part of the email claim |
+| `/.proxy/myDomain` | `GET` | Returns the caller's domain: `{"domain":"example.com"}`. Resolved from the `domain` claim in userinfo if it is a non-blank JSON string, otherwise extracted from the domain part of the email claim |
