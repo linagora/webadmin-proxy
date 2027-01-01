@@ -30,6 +30,13 @@ import java.util.regex.PatternSyntaxException;
 public class AllowedUrl {
 
     /**
+     * Stands, in the segment-wise decoded path, for a '/' decoded from a segment ({@code %2F}): one character,
+     * so that no token of a pattern can stop inside it, and one that decoding UTF-8 never yields (a lone low
+     * surrogate), so that it cannot be mistaken for a decoded character.
+     */
+    private static final char ENCODED_SLASH = Character.MIN_LOW_SURROGATE;
+
+    /**
      * A request target, as every rule reads it. What only depends on the request (the segment-wise decoded
      * path, the decoded query parameters) is computed once, on first use, and shared by all the rules tried
      * for this request.
@@ -170,7 +177,7 @@ public class AllowedUrl {
         }
 
         Map<String, String> captured = new HashMap<>();
-        pathVariableNames.forEach(varName -> captured.put(varName, decodePath(m.group(pathGroupNames.get(varName)))));
+        pathVariableNames.forEach(varName -> captured.put(varName, restoreEncodedSlashes(m.group(pathGroupNames.get(varName)))));
 
         if (compiledQueryParams.isEmpty()) {
             return Optional.of(captured);
@@ -297,8 +304,10 @@ public class AllowedUrl {
 
     /**
      * The backend splits the raw path on '/' before decoding each segment: an encoded slash ({@code %2F})
-     * stays inside its segment. Each segment is thus decoded on its own, and its '%' and '/' re-escaped, so
-     * that a '{var}' or '%' never spans more than one backend segment. Captured values are decoded afterwards.
+     * stays inside its segment. Each segment is thus decoded on its own, and a '/' it decodes to is replaced by
+     * {@link #ENCODED_SLASH}, so that a '{var}' or '%' never spans more than one backend segment. Every other
+     * decoded character, '%' included, stands for itself: a token of the pattern cannot stop inside an escape.
+     * Captured values get their encoded slashes back as '/'.
      */
     static String segmentWiseDecodedPath(String rawPath) {
         if (rawPath.indexOf('%') < 0) {
@@ -319,19 +328,18 @@ public class AllowedUrl {
     }
 
     /**
-     * A segment without '%' has nothing to decode nor to re-escape: it is copied as is, in bulk.
+     * A segment without '%' has nothing to decode: it is copied as is, in bulk.
      */
     private static void appendDecodedSegment(StringBuilder result, String rawPath, int start, int end) {
         if (rawPath.indexOf('%', start, end) < 0) {
             result.append(rawPath, start, end);
             return;
         }
-        String decodedSegment = decodePath(rawPath.substring(start, end));
-        if (decodedSegment.indexOf('%') < 0 && decodedSegment.indexOf('/') < 0) {
-            result.append(decodedSegment);
-            return;
-        }
-        result.append(decodedSegment.replace("%", "%25").replace("/", "%2F"));
+        result.append(decodePath(rawPath.substring(start, end)).replace('/', ENCODED_SLASH));
+    }
+
+    private static String restoreEncodedSlashes(String capturedValue) {
+        return capturedValue.replace(ENCODED_SLASH, '/');
     }
 
     private static Map<String, List<String>> parseQueryString(String queryString) {
