@@ -258,11 +258,44 @@ class AllowedUrlTest {
     @ParameterizedTest
     @ValueSource(strings = {"/users/a+b@mine.example", "/", "", "/a//b/", "/users/a%2Bb", "/x%2F..%2Fy/z",
         "/a%25b/c", "/%E2%82%AC/%2f", "/trailing%20/"})
-    void segmentWiseDecodedPathShouldDecodeEachSegmentAndReEscapePercentAndSlash(String rawPath) {
+    void segmentWiseDecodedPathShouldDecodeEachSegmentAndKeepItsSlashesApart(String rawPath) {
         String expected = Arrays.stream(rawPath.split("/", -1))
-            .map(segment -> AllowedUrl.decodePath(segment).replace("%", "%25").replace("/", "%2F"))
+            .map(segment -> AllowedUrl.decodePath(segment).replace('/', Character.MIN_LOW_SURROGATE))
             .collect(Collectors.joining("/"));
         assertThat(AllowedUrl.segmentWiseDecodedPath(rawPath)).isEqualTo(expected);
+    }
+
+    @Test
+    void adjacentVariablesShouldNotSplitAnEncodedPercent() {
+        AllowedUrl rule = new AllowedUrl(List.of(), "/{domain}{user}");
+        assertThat(rule.match("GET", "/x%25"))
+            .contains(Map.of("domain", "x", "user", "%"));
+    }
+
+    @Test
+    void adjacentVariablesShouldNotSplitAnEncodedSlash() {
+        AllowedUrl rule = new AllowedUrl(List.of(), "/{domain}{user}");
+        assertThat(rule.match("GET", "/x%2F"))
+            .contains(Map.of("domain", "x", "user", "/"));
+    }
+
+    @Test
+    void literalShouldNotMatchInsideAnEncodedPercent() {
+        AllowedUrl rule = new AllowedUrl(List.of(), "/*25ab");
+        assertThat(rule.matches("GET", "/x%25ab")).isFalse();
+    }
+
+    @Test
+    void literalShouldNotMatchInsideAnEncodedSlash() {
+        AllowedUrl rule = new AllowedUrl(List.of(), "/*2Fab");
+        assertThat(rule.matches("GET", "/x%2Fab")).isFalse();
+    }
+
+    @Test
+    void encodedPercentAndEncodedSlashShouldBeCapturedApart() {
+        AllowedUrl rule = new AllowedUrl(List.of(), "/users/{user}");
+        assertThat(rule.match("GET", "/users/a%252Fb")).contains(Map.of("user", "a%2Fb"));
+        assertThat(rule.match("GET", "/users/a%2Fb")).contains(Map.of("user", "a/b"));
     }
 
     @Test
